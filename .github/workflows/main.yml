@@ -1,1 +1,65 @@
+name: Compilar APK
 
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Guardar o codigo do app
+        run: |
+          mkdir -p /tmp/src
+          cp -r lib /tmp/src/lib
+          cp pubspec.yaml /tmp/src/pubspec.yaml
+
+      - name: Gerar a pasta android
+        run: flutter create --platforms=android --org com.renan --project-name velocimetro .
+
+      - name: Restaurar o codigo do app
+        run: |
+          rm -rf lib
+          cp -r /tmp/src/lib lib
+          cp /tmp/src/pubspec.yaml pubspec.yaml
+
+      - name: Ajustar permissoes e nome do app
+        run: |
+          python3 - <<'EOF'
+          p = 'android/app/src/main/AndroidManifest.xml'
+          s = open(p, encoding='utf-8').read()
+          nomes = ['ACCESS_FINE_LOCATION', 'ACCESS_COARSE_LOCATION', 'FOREGROUND_SERVICE',
+                   'FOREGROUND_SERVICE_LOCATION', 'POST_NOTIFICATIONS', 'WAKE_LOCK']
+          perms = ''
+          for n in nomes:
+              perms += '    <uses-permission android:name="android.permission.%s"/>\n' % n
+          if 'ACCESS_FINE_LOCATION' not in s:
+              s = s.replace('<application', perms + '    <application', 1)
+          s = s.replace('android:label="velocimetro"', 'android:label="Velocímetro"')
+          open(p, 'w', encoding='utf-8').write(s)
+          EOF
+
+      - name: Baixar dependencias
+        run: flutter pub get
+
+      - name: Compilar o APK
+        run: flutter build apk --release
+
+      - name: Guardar o APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: velocimetro-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
