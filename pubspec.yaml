@@ -1,0 +1,16 @@
+name: velocimetro
+description: Velocimetro GPS estilo HUD com odometro que nao se perde.
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: '>=3.3.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  geolocator: ^13.0.2
+  shared_preferences: ^2.3.2
+
+flutter:
+  uses-material-design: true
