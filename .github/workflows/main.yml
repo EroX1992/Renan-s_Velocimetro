@@ -52,6 +52,11 @@ jobs:
           open(p, 'w', encoding='utf-8').write(s)
           EOF
 
+      - name: Usar a chave fixa
+        run: |
+          mkdir -p ~/.android
+          base64 -d debug.keystore.b64 > ~/.android/debug.keystore
+
       - name: Baixar dependencias
         run: flutter pub get
 
