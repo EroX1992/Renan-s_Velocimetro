@@ -89,6 +89,9 @@ class Seg extends StatelessWidget {
     this.c1,
     this.c2,
     this.dir = 0,
+    this.rb = false,
+    this.anim = false,
+    this.phase = 0.0,
     this.font = 0,
     this.ghost = 0.03,
     this.glow = 1.0,
@@ -102,6 +105,9 @@ class Seg extends StatelessWidget {
   final Color? c1;
   final Color? c2;
   final int dir;
+  final bool rb;
+  final bool anim;
+  final double phase;
   final int font;
   final double ghost;
   final double glow;
@@ -121,14 +127,14 @@ class _SegPainter extends CustomPainter {
   _SegPainter(this.w);
   final Seg w;
 
-  Color get _gc => w.c1 ?? w.color;
+  Color get _gc => w.rb ? HSVColor.fromAHSV(1, w.anim ? (w.phase * 360) % 360 : 180.0, 1, 1).toColor() : (w.c1 ?? w.color);
 
   Paint _litPaint(bool dec, double cw, double ch) {
     final p = Paint();
-    if (w.c1 != null && w.c2 != null) {
+    if (w.rb || (w.c1 != null && w.c2 != null)) {
       final a = w.dir == 1 ? Alignment.centerLeft : (w.dir == 2 ? Alignment.topLeft : Alignment.topCenter);
       final b = w.dir == 1 ? Alignment.centerRight : (w.dir == 2 ? Alignment.bottomRight : Alignment.bottomCenter);
-      p.shader = LinearGradient(begin: a, end: b, colors: [w.c1!, w.c2!]).createShader(Rect.fromLTWH(0, 0, cw, ch));
+      p.shader = LinearGradient(begin: a, end: b, colors: w.rb ? [for (int i = 0; i <= 6; i++) HSVColor.fromAHSV(1, (w.phase * 360 + i * 60) % 360, 1, 1).toColor()] : [w.c1!, w.c2!]).createShader(Rect.fromLTWH(0, 0, cw, ch));
     } else {
       p.color = (dec && w.decColor != null) ? w.decColor! : w.color;
     }
@@ -136,7 +142,7 @@ class _SegPainter extends CustomPainter {
   }
 
   void _fill(Canvas c, Path p, bool lit, bool dec, double cw, double ch) {
-    final gc = (dec && w.decColor != null && w.c1 == null) ? w.decColor! : _gc;
+    final gc = w.rb ? _gc : ((dec && w.decColor != null && w.c1 == null) ? w.decColor! : _gc);
     if (lit) {
       if (w.glow > 0) {
         c.drawPath(
@@ -258,22 +264,25 @@ class Cfg extends ChangeNotifier {
 
 /// Estilo calculado a partir das configuracoes.
 class Ctx {
-  Ctx(this.c);
+  Ctx(this.c, [this.ph = 0.0]);
   final Cfg c;
+  final double ph;
 
   bool get day => c.gi('mode', 0) == 1;
-  bool get grad => c.gb('grad', false);
+  int get sch => c.m.containsKey('sch') ? c.gi('sch', 0) : (c.gb('grad', false) ? 1 : 0);
+  bool get grad => sch == 1;
+  bool get rb => sch >= 2;
   bool get mi => c.gb('mi', false);
   int get font => c.gi('font', 0);
   Color get base => c.gc(day ? 'cd' : 'cn', day ? const Color(0xFF1F2E16) : const Color(0xFF7CFF4F));
   Color get bg => c.gc('bg', day ? const Color(0xFFC9D3B2) : Colors.black);
   Color get g1 => c.gc('g1', const Color(0xFFFF2BD6));
   Color get g2 => c.gc('g2', const Color(0xFF00E5FF));
-  Color get lc => grad ? g1 : base;
+  Color get lc => grad ? g1 : (rb ? HSVColor.fromAHSV(1, sch == 3 ? (ph * 360) % 360 : 180.0, 1, 1).toColor() : base);
   double get op => c.gd('op', 1.0);
 
   Color? ov(List<String> ks) {
-    if (grad) return null;
+    if (sch != 0) return null;
     for (final k in ks) {
       if (c.m[k] is int) return Color(c.m[k] as int);
     }
@@ -292,6 +301,9 @@ class Ctx {
       decColor: d,
       c1: grad ? g1 : null,
       c2: grad ? g2 : null,
+      rb: rb,
+      anim: sch == 3,
+      phase: ph,
       dir: c.gi('gdir', 0),
       font: font,
       ghost: c.gb('ghost', true) ? 0.03 : 0.0,
@@ -443,6 +455,9 @@ const List<String> _cards = ['N', 'NE', 'L', 'SE', 'S', 'SO', 'O', 'NO'];
 
 String _two(int n) => n.toString().padLeft(2, '0');
 
+double _spd(double kmh, bool mi) => mi ? kmh * 0.621371 : kmh;
+double _dst(double m, bool mi) => mi ? m / 1609.344 : m / 1000.0;
+
 /// 99.999.999,99 com [zo] zeros a esquerda no maximo.
 String fmtOdo(double v, int dec, int zo) {
   final s = v.toStringAsFixed(dec).split('.');
@@ -570,12 +585,16 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
   DateTime now = DateTime.now();
   int batt = -1;
   int page = 0;
+  final ValueNotifier<double> ph = ValueNotifier<double>(0.0);
+  Timer? _anim;
+  bool resumed = true;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     cfg.load();
+    cfg.addListener(_syncAnim);
     t.init();
     _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() => now = DateTime.now());
@@ -591,8 +610,24 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
     } catch (_) {}
   }
 
+  void _syncAnim() {
+    final want = resumed && Ctx(cfg).sch == 3;
+    if (want && _anim == null) {
+      _anim = Timer.periodic(const Duration(milliseconds: 50), (_) {
+        final sp = cfg.gd('rgbS', 0.15);
+        ph.value = (ph.value + sp * 0.05) % 1.0;
+      });
+    } else if (!want && _anim != null) {
+      _anim!.cancel();
+      _anim = null;
+    }
+  }
+
   @override
   void dispose() {
+    cfg.removeListener(_syncAnim);
+    _anim?.cancel();
+    ph.dispose();
     _clockTimer?.cancel();
     _batTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
@@ -603,7 +638,9 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    resumed = state == AppLifecycleState.resumed;
     if (state == AppLifecycleState.paused) t.save();
+    _syncAnim();
   }
 
   // ---- pecas reutilizaveis -------------------------------------------------
@@ -706,6 +743,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
 
   Widget odoCol(Ctx x, double hh, String txt, double fs, String unit, List<String> ik, List<String> dk) => Column(
         mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.end,
         children: [
           x.lbl('ODÔMETRO $unit', fs, ik: ik),
           FittedBox(fit: BoxFit.scaleDown, child: x.seg(txt, hh, ik: ik, dk: dk, dec: x.c.gd('decS', 0.7))),
@@ -727,27 +765,66 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
   Widget _mainP(Ctx x, BoxConstraints bc) {
     final w = bc.maxWidth, h = bc.maxHeight;
     final spdTxt = spdOf(x).round().toString().padLeft(3, ' ');
-    final sh = math.min(h * 0.34, w * 0.9 / segWidth(spdTxt, 1, 1, x.font));
+    final sh = math.min(h * 0.34, w * 0.86 / segWidth(spdTxt, 1, 1, x.font));
     final ot = odoTxt(x, x.mi);
-    final oh = math.min(h * 0.08, w * 0.92 / segWidth(ot, 1, x.c.gd('decS', 0.7), x.font));
+    final ds = x.c.gd('decS', 0.7);
+    final oh = math.min(w * 0.06, w * 0.5 / segWidth(ot, 1, ds, x.font));
+    final clockTxt = '${_two(now.hour)}:${_two(now.minute)}:${_two(now.second)}';
+    final chh = math.min(w * 0.06, w * 0.46 / segWidth(clockTxt, 1, 1, x.font));
     return Padding(
-      padding: EdgeInsets.symmetric(horizontal: w * 0.04, vertical: h * 0.015),
+      padding: EdgeInsets.fromLTRB(w * 0.025, h * 0.01, w * 0.025, h * 0.02),
       child: Column(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [x.dim(clockW(x, w * 0.075)), x.dim(statusW(x, w * 0.045))]),
-          Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [x.dim(compassW(x, w * 0.075)), x.dim(altW(x, w * 0.065))]),
-          speedW(x, sh, spdTxt, w * 0.09, x.mi ? 'MPH' : 'KMH', const [], status: true),
-          if (x.c.gb('trip', true)) x.dim(tripW(x, w * 0.095)),
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              x.dim(statW(x, 'MAX', t.maxKmh, w * 0.075, 'ci_m', CrossAxisAlignment.start)),
-              x.dim(statW(x, 'AVG', t.avgKmh, w * 0.075, 'ci_a', CrossAxisAlignment.end)),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    x.dim(x.seg(clockTxt, chh)),
+                    SizedBox(height: w * 0.025),
+                    x.dim(compassW(x, w * 0.05)),
+                  ],
+                ),
+              ),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  if (x.c.gb('trip', true)) x.dim(tripU(x, w * 0.04, x.mi, const ['ci_t'], const ['ci_d'])),
+                  SizedBox(height: w * 0.02),
+                  x.dim(odoCol(x, oh, ot, w * 0.025, x.mi ? 'mi' : 'km', const ['ci_o'], const ['ci_d'])),
+                ],
+              ),
             ],
           ),
-          x.dim(odoCol(x, oh, ot, w * 0.032, x.mi ? 'mi' : 'km', const ['ci_o'], const ['ci_d'])),
           SizedBox(height: h * 0.012),
+          x.dim(altW(x, w * 0.045)),
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  x.seg(spdTxt, sh, big: true),
+                  Text(
+                    x.mi ? 'MPH' : 'KMH',
+                    style: TextStyle(color: x.lab(const []), fontSize: w * 0.07, fontWeight: FontWeight.w700, letterSpacing: 2),
+                  ),
+                  if (t.status.isNotEmpty) x.lbl(t.status, w * 0.035),
+                ],
+              ),
+            ),
+          ),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              x.dim(statW(x, 'MAX', t.maxKmh, w * 0.06, 'ci_m', CrossAxisAlignment.start)),
+              x.dim(statW(x, 'AVG', t.avgKmh, w * 0.06, 'ci_a', CrossAxisAlignment.end)),
+            ],
+          ),
         ],
       ),
     );
@@ -756,40 +833,49 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
   Widget _mainL(Ctx x, BoxConstraints bc) {
     final w = bc.maxWidth, h = bc.maxHeight;
     final spdTxt = spdOf(x).round().toString().padLeft(3, ' ');
-    final sh = math.min(h * 0.58, w * 0.46 / segWidth(spdTxt, 1, 1, x.font));
+    final sh = math.min(h * 0.55, w * 0.46 / segWidth(spdTxt, 1, 1, x.font));
     final ot = odoTxt(x, x.mi);
-    final oh = math.min(h * 0.1, w * 0.3 / segWidth(ot, 1, x.c.gd('decS', 0.7), x.font));
+    final oh = math.min(h * 0.08, w * 0.3 / segWidth(ot, 1, x.c.gd('decS', 0.7), x.font));
     return Padding(
-      padding: EdgeInsets.fromLTRB(h * 0.03, h * 0.03, h * 0.03, h * 0.06),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      padding: EdgeInsets.fromLTRB(h * 0.03, h * 0.03, h * 0.03, h * 0.05),
+      child: Stack(
         children: [
-          Expanded(
-            flex: 3,
+          Align(
+            alignment: Alignment.topLeft,
             child: Column(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [x.dim(clockW(x, h * 0.075)), SizedBox(height: h * 0.02), x.dim(compassW(x, h * 0.075))],
+            ),
+          ),
+          Align(alignment: const Alignment(0.06, -1), child: x.dim(altW(x, h * 0.05))),
+          Align(
+            alignment: Alignment.topRight,
+            child: x.dim(odoCol(x, oh, ot, h * 0.03, x.mi ? 'mi' : 'km', const ['ci_o'], const ['ci_d'])),
+          ),
+          Padding(
+            padding: EdgeInsets.only(right: w * 0.12),
+            child: Align(
+              alignment: const Alignment(1, -0.08),
+              child: spdBlock(x, sh, spdTxt, h * 0.09, x.mi ? 'MPH' : 'KMH', const [], status: true),
+            ),
+          ),
+          Align(alignment: const Alignment(1, 0.5), child: x.dim(batW(x, h * 0.05))),
+          Align(
+            alignment: Alignment.bottomLeft,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                x.dim(clockW(x, h * 0.075)),
-                x.dim(compassW(x, h * 0.075)),
                 x.dim(statW(x, 'MAX', t.maxKmh, h * 0.07, 'ci_m', CrossAxisAlignment.start)),
+                SizedBox(height: h * 0.02),
                 x.dim(statW(x, 'AVG', t.avgKmh, h * 0.07, 'ci_a', CrossAxisAlignment.start)),
               ],
             ),
           ),
-          Expanded(flex: 5, child: Center(child: speedW(x, sh, spdTxt, h * 0.1, x.mi ? 'MPH' : 'KMH', const [], status: true))),
-          Expanded(
-            flex: 4,
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                x.dim(statusW(x, h * 0.05)),
-                x.dim(altW(x, h * 0.065)),
-                if (x.c.gb('trip', true)) x.dim(tripW(x, h * 0.075)),
-                x.dim(odoCol(x, oh, ot, h * 0.035, x.mi ? 'mi' : 'km', const ['ci_o'], const ['ci_d'])),
-              ],
-            ),
+          Align(
+            alignment: Alignment.bottomRight,
+            child: x.dim(tripU(x, h * 0.06, x.mi, const ['ci_t'], const ['ci_d'])),
           ),
         ],
       ),
@@ -797,74 +883,245 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
   }
 
   // ---- tela 2 (Dual) -------------------------------------------------------
-  Widget _dual(Ctx x, BoxConstraints bc) {
-    final w = bc.maxWidth, h = bc.maxHeight;
-    final land = w > h;
-    final s1 = t.speedKmh.round().toString().padLeft(3, ' ');
-    final s2 = (t.speedKmh * 0.621371).round().toString().padLeft(3, ' ');
-    final ds = x.c.gd('decS', 0.7);
-    final o1 = odoTxt(x, false), o2 = odoTxt(x, true);
-    final sh = land
-        ? math.min(h * 0.4, w * 0.4 / segWidth(s1, 1, 1, x.font))
-        : math.min(h * 0.2, w * 0.9 / segWidth(s1, 1, 1, x.font));
-    final oh = land
-        ? math.min(h * 0.08, w * 0.42 / segWidth(o1, 1, ds, x.font))
-        : math.min(h * 0.045, w * 0.92 / segWidth(o1, 1, ds, x.font));
-    final ufs = land ? h * 0.08 : w * 0.08;
-    final lfs = land ? h * 0.03 : w * 0.03;
+  Widget tripU(Ctx x, double hh, bool miles, List<String> ik, List<String> dk) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          x.lbl('TRIP', hh * 0.4, ik: ik),
+          x.seg(fmtTrip(_dst(t.tripM, miles), x.c.gi('zt', 0)), hh, ik: ik, dk: dk, dec: x.c.gd('decS', 0.7)),
+        ],
+      );
 
-    Widget block(String unit, String st, String ot, String odoUnit, List<String> sk, List<String> ok) => Column(
+  Widget altBoth(Ctx x, double hh, {bool label = false}) {
+    final mm = x.mi;
+    final a1 = mm ? t.altM * 3.28084 : t.altM;
+    final a2 = mm ? t.altM : t.altM * 3.28084;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (label) x.lbl('ALT', hh * 0.45),
+        Row(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.end,
           children: [
-            x.seg(st, sh, ik: sk, big: true),
-            Text(unit, style: TextStyle(color: x.lab(sk), fontSize: ufs, fontWeight: FontWeight.w700, letterSpacing: 2)),
-            SizedBox(height: ufs * 0.3),
-            x.dim(odoCol(x, oh, ot, lfs, odoUnit, ok, const ['ci_e'])),
-          ],
-        );
-
-    final bKm = block('KMH', s1, o1, 'km', const [], const ['ci_q']);
-    final bMi = block('MPH', s2, o2, 'mi', const ['ci_p'], const ['ci_q', 'ci_p']);
-
-    if (land) {
-      return Padding(
-        padding: EdgeInsets.fromLTRB(h * 0.03, h * 0.03, h * 0.03, h * 0.06),
-        child: Column(
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                x.dim(clockW(x, h * 0.07)),
-                x.dim(compassW(x, h * 0.07)),
-                x.dim(altDualW(x, h * 0.045)),
-                x.dim(batW(x, h * 0.05)),
-              ],
-            ),
-            Expanded(
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                children: [Center(child: bKm), Center(child: bMi)],
-              ),
-            ),
+            x.seg(a1.round().toString().padLeft(5, ' '), hh),
+            SizedBox(width: hh * 0.15),
+            x.lbl(mm ? 'ft' : 'm', hh * 0.5),
+            SizedBox(width: hh * 0.2),
+            x.lbl('/', hh * 0.6),
+            SizedBox(width: hh * 0.2),
+            x.seg(a2.round().toString().padLeft(5, ' '), hh * 0.62),
+            SizedBox(width: hh * 0.15),
+            x.lbl(mm ? 'm' : 'ft', hh * 0.35),
           ],
         ),
-      );
-    }
-    return Padding(
-      padding: EdgeInsets.symmetric(horizontal: w * 0.04, vertical: h * 0.015),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      ],
+    );
+  }
+
+  Widget statBoth(Ctx x, String label, double kmh, double hh, String key, CrossAxisAlignment al) {
+    final mm = x.mi;
+    final ds = x.c.gd('decS', 0.7);
+    return Column(
+      crossAxisAlignment: al,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        x.lbl('$label  ${mm ? 'mph / km/h' : 'km/h / mph'}', hh * 0.4, ik: [key]),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            x.seg(fmtNum(_spd(kmh, mm), 3), hh, ik: [key], dec: ds),
+            SizedBox(width: hh * 0.2),
+            x.lbl('/', hh * 0.5, ik: [key]),
+            SizedBox(width: hh * 0.2),
+            x.seg(fmtNum(_spd(kmh, !mm), 3), hh * 0.62, ik: [key], dec: ds),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget spdBlock(Ctx x, double sh, String txt, double ufs, String unit, List<String> ik, {bool status = false}) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [x.dim(clockW(x, w * 0.075)), x.dim(batW(x, w * 0.05))]),
+          x.seg(txt, sh, ik: ik, big: true),
+          Text(unit, style: TextStyle(color: x.lab(ik), fontSize: ufs, fontWeight: FontWeight.w700, letterSpacing: 2)),
+          if (status && t.status.isNotEmpty) x.lbl(t.status, ufs * 0.45),
+        ],
+      );
+
+  Widget _dualP(Ctx x, BoxConstraints bc) {
+    final w = bc.maxWidth, h = bc.maxHeight;
+    final m1 = x.mi, m2 = !x.mi;
+    final f = x.font;
+    final ds = x.c.gd('decS', 0.7);
+    final dec = x.c.gi('odoDec', 2), zo = x.c.gi('zo', 7);
+    final s1 = _spd(t.speedKmh, m1).round().toString().padLeft(3, ' ');
+    final s2 = _spd(t.speedKmh, m2).round().toString().padLeft(3, ' ');
+    final o1 = fmtOdo(_dst(t.odoM, m1), dec, zo);
+    final o2 = fmtOdo(_dst(t.odoM, m2), dec, zo);
+    final sh1 = math.min(h * 0.22, w * 0.86 / segWidth(s1, 1, 1, f));
+    final sh2 = sh1 * 0.5;
+    final oh1 = math.min(w * 0.06, w * 0.5 / segWidth(o1, 1, ds, f));
+    final oh2 = oh1 * 0.6;
+    final clockTxt = '${_two(now.hour)}:${_two(now.minute)}:${_two(now.second)}';
+    final chh = math.min(w * 0.06, w * 0.46 / segWidth(clockTxt, 1, 1, f));
+    final List<String> kp1 = m1 ? const ['ci_p'] : const <String>[];
+    final List<String> kp2 = m2 ? const ['ci_p'] : const <String>[];
+    final List<String> ok1 = ['ci_q', ...kp1];
+    final List<String> ok2 = ['ci_q', ...kp2];
+    return Padding(
+      padding: EdgeInsets.fromLTRB(w * 0.025, h * 0.01, w * 0.025, h * 0.02),
+      child: Column(
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    x.dim(x.seg(clockTxt, chh)),
+                    SizedBox(height: w * 0.025),
+                    x.dim(compassW(x, w * 0.05)),
+                  ],
+                ),
+              ),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  x.dim(tripU(x, w * 0.04, m1, kp1, const ['ci_e'])),
+                  SizedBox(height: w * 0.02),
+                  x.dim(odoCol(x, oh1, o1, w * 0.025, m1 ? 'mi' : 'km', ok1, const ['ci_e'])),
+                ],
+              ),
+            ],
+          ),
+          SizedBox(height: h * 0.012),
+          x.dim(altBoth(x, w * 0.045)),
+          Expanded(
+            flex: 30,
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: spdBlock(x, sh1, s1, w * 0.07, m1 ? 'MPH' : 'KMH', kp1, status: true),
+            ),
+          ),
+          Expanded(
+            flex: 44,
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  x.dim(tripU(x, w * 0.028, m2, kp2, const ['ci_e'])),
+                  SizedBox(height: w * 0.01),
+                  x.dim(odoCol(x, oh2, o2, w * 0.02, m2 ? 'mi' : 'km', ok2, const ['ci_e'])),
+                  SizedBox(height: w * 0.02),
+                  spdBlock(x, sh2, s2, w * 0.045, m2 ? 'MPH' : 'KMH', kp2),
+                ],
+              ),
+            ),
+          ),
+          Align(alignment: Alignment.centerRight, child: x.dim(batW(x, w * 0.04))),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [x.dim(compassW(x, w * 0.075)), x.dim(altDualW(x, w * 0.055))],
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              x.dim(statBoth(x, 'MAX', t.maxKmh, w * 0.05, 'ci_m', CrossAxisAlignment.start)),
+              x.dim(statBoth(x, 'AVG', t.avgKmh, w * 0.05, 'ci_a', CrossAxisAlignment.end)),
+            ],
           ),
-          bKm,
-          bMi,
-          SizedBox(height: h * 0.012),
+        ],
+      ),
+    );
+  }
+
+  Widget _dualL(Ctx x, BoxConstraints bc) {
+    final w = bc.maxWidth, h = bc.maxHeight;
+    final m1 = x.mi, m2 = !x.mi;
+    final f = x.font;
+    final ds = x.c.gd('decS', 0.7);
+    final dec = x.c.gi('odoDec', 2), zo = x.c.gi('zo', 7);
+    final s1 = _spd(t.speedKmh, m1).round().toString().padLeft(3, ' ');
+    final s2 = _spd(t.speedKmh, m2).round().toString().padLeft(3, ' ');
+    final o1 = fmtOdo(_dst(t.odoM, m1), dec, zo);
+    final o2 = fmtOdo(_dst(t.odoM, m2), dec, zo);
+    final sh1 = math.min(h * 0.46, w * 0.84 / (segWidth(s1, 1, 1, f) + 0.5 * segWidth(s2, 1, 1, f) + 0.5));
+    final sh2 = sh1 * 0.5;
+    final oh1 = math.min(h * 0.075, w * 0.3 / segWidth(o1, 1, ds, f));
+    final oh2 = oh1 * 0.6;
+    final List<String> kp1 = m1 ? const ['ci_p'] : const <String>[];
+    final List<String> kp2 = m2 ? const ['ci_p'] : const <String>[];
+    final List<String> ok1 = ['ci_q', ...kp1];
+    final List<String> ok2 = ['ci_q', ...kp2];
+    return Padding(
+      padding: EdgeInsets.fromLTRB(h * 0.03, h * 0.03, h * 0.03, h * 0.05),
+      child: Stack(
+        children: [
+          Align(
+            alignment: Alignment.topLeft,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [x.dim(clockW(x, h * 0.075)), SizedBox(height: h * 0.02), x.dim(compassW(x, h * 0.075))],
+            ),
+          ),
+          Align(alignment: const Alignment(-0.28, -1), child: x.dim(altBoth(x, h * 0.05, label: true))),
+          Align(
+            alignment: Alignment.topRight,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                x.dim(odoCol(x, oh1, o1, h * 0.03, m1 ? 'mi' : 'km', ok1, const ['ci_e'])),
+                SizedBox(height: h * 0.015),
+                x.dim(odoCol(x, oh2, o2, h * 0.025, m2 ? 'mi' : 'km', ok2, const ['ci_e'])),
+              ],
+            ),
+          ),
+          Align(
+            alignment: const Alignment(0, -0.05),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                spdBlock(x, sh1, s1, h * 0.08, m1 ? 'MPH' : 'KMH', kp1, status: true),
+                SizedBox(width: sh1 * 0.15),
+                Text('/', style: TextStyle(color: x.lc, fontSize: sh1 * 0.6, fontWeight: FontWeight.w300)),
+                SizedBox(width: sh1 * 0.15),
+                spdBlock(x, sh2, s2, h * 0.05, m2 ? 'MPH' : 'KMH', kp2),
+              ],
+            ),
+          ),
+          Align(
+            alignment: Alignment.bottomLeft,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                x.dim(statBoth(x, 'MAX', t.maxKmh, h * 0.06, 'ci_m', CrossAxisAlignment.start)),
+                SizedBox(width: w * 0.04),
+                x.dim(statBoth(x, 'AVG', t.avgKmh, h * 0.06, 'ci_a', CrossAxisAlignment.start)),
+              ],
+            ),
+          ),
+          Align(
+            alignment: Alignment.bottomRight,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                x.dim(batW(x, h * 0.05)),
+                SizedBox(height: h * 0.06),
+                x.dim(tripU(x, h * 0.05, m1, kp1, const ['ci_e'])),
+                SizedBox(height: h * 0.01),
+                x.dim(tripU(x, h * 0.035, m2, kp2, const ['ci_e'])),
+              ],
+            ),
+          ),
         ],
       ),
     );
@@ -873,9 +1130,9 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: Listenable.merge([t, cfg]),
+      animation: Listenable.merge([t, cfg, ph]),
       builder: (c, _) {
-        final x = Ctx(cfg);
+        final x = Ctx(cfg, ph.value);
         return Scaffold(
           backgroundColor: x.bg,
           body: SafeArea(
@@ -889,7 +1146,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
                     onPageChanged: (i) => setState(() => page = i),
                     children: [
                       LayoutBuilder(builder: (c, bc) => bc.maxWidth > bc.maxHeight ? _mainL(x, bc) : _mainP(x, bc)),
-                      LayoutBuilder(builder: (c, bc) => _dual(x, bc)),
+                      LayoutBuilder(builder: (c, bc) => bc.maxWidth > bc.maxHeight ? _dualL(x, bc) : _dualP(x, bc)),
                     ],
                   ),
                   Positioned(
@@ -961,7 +1218,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
             const SizedBox(height: 6),
             SegmentedButton<int>(
               segments: [for (int i = 0; i < labels.length; i++) ButtonSegment<int>(value: i, label: Text(labels[i]))],
-              selected: {cfg.gi(key, def).clamp(0, labels.length - 1)},
+              selected: {math.max(0, math.min(labels.length - 1, cfg.gi(key, def)))},
               onSelectionChanged: (s) => cfg.s(key, s.first),
             ),
           ],
@@ -1005,8 +1262,8 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
                 _seg('Fonte dos números', 'font', 0, const ['Segmentos', 'Matriz 5×8']),
                 _seg('Modo', 'mode', 0, const ['Noite', 'Dia (LCD claro)']),
                 _col('Cor do fundo', 'bg', x.day ? const Color(0xFFC9D3B2) : Colors.black, clearable: true),
-                _sw('Gradiente de duas cores', 'grad', false, sub: 'Estilo neon rosa e ciano'),
-                if (x.grad) ...[
+                _seg('Esquema de cores', 'sch', x.sch, const ['Única', 'Gradiente', 'Arco-íris', 'RGB ao vivo']),
+                if (x.sch == 1) ...[
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: Wrap(
@@ -1021,6 +1278,9 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
                   _col('Cor 1', 'g1', const Color(0xFFFF2BD6)),
                   _col('Cor 2', 'g2', const Color(0xFF00E5FF)),
                   _seg('Direção', 'gdir', 0, const ['Vertical', 'Horizontal', 'Diagonal']),
+                ] else if (x.rb) ...[
+                  _seg('Direção', 'gdir', 0, const ['Vertical', 'Horizontal', 'Diagonal']),
+                  if (x.sch == 3) _sl('Velocidade do RGB', 'rgbS', 0.05, 1, 0.15, div: 19),
                 ] else
                   _col('Cor dos números', x.day ? 'cd' : 'cn', x.day ? const Color(0xFF1F2E16) : const Color(0xFF7CFF4F)),
                 _h('BRILHO E DESTAQUE'),
@@ -1034,7 +1294,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
                 _sl('Tamanho das casas decimais', 'decS', 0.4, 1, 0.7, div: 12),
                 _sl('Zeros à esquerda do odômetro', 'zo', 0, 7, 7, asInt: true, div: 7),
                 _sl('Zeros à esquerda do TRIP', 'zt', 0, 4, 0, asInt: true, div: 4),
-                if (!x.grad) ...[
+                if (x.sch == 0) ...[
                   _h('CORES INDIVIDUAIS (TELA 1)'),
                   _col('Odômetro', 'ci_o', x.base, clearable: true),
                   _col('TRIP', 'ci_t', x.base, clearable: true),
