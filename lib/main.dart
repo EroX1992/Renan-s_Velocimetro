@@ -2,8 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
+import 'package:audioplayers/audioplayers.dart';
 import 'package:battery_plus/battery_plus.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
@@ -972,6 +975,11 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
   bool mirror = false;
   bool editing = false;
   double barY = 0;
+  final AudioPlayer _ap = AudioPlayer();
+  bool _over = false;
+  bool _mInit = false;
+  int _k1 = 0, _k2 = 0;
+  double _x1p = -1, _x2p = -1;
   String? selId;
   String? matchId;
   bool _land = false;
@@ -999,6 +1007,10 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
     } catch (_) {}
     cfg.load();
     cfg.addListener(_syncAnim);
+    t.addListener(_snd);
+    try {
+      _ap.setAudioContext(AudioContextConfig(focus: AudioContextConfigFocus.mixWithOthers).build());
+    } catch (_) {}
     t.init();
     _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() => now = DateTime.now());
@@ -1012,6 +1024,149 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
     } catch (_) {}
     _wxTimer = Timer.periodic(const Duration(seconds: 30), (_) => _weather());
   }
+
+  // ---- sons: alerta de velocidade e marcos de distancia ---------------------
+  static Uint8List _tone(List<List<double>> notes) {
+    const sr = 22050;
+    final pcm = <int>[];
+    for (final n in notes) {
+      final cnt = (n[1] * sr).round();
+      for (int i = 0; i < cnt; i++) {
+        double e = 1.0;
+        final edge = (0.008 * sr).round();
+        if (i < edge) e = i / edge;
+        if (cnt - i < edge) e = (cnt - i) / edge;
+        final v = n[0] <= 0 ? 0.0 : math.sin(2 * math.pi * n[0] * i / sr) * 0.45 * e;
+        pcm.add((v * 32767).round());
+      }
+    }
+    final b = ByteData(44 + pcm.length * 2);
+    void str(int o, String t) {
+      for (int i = 0; i < t.length; i++) {
+        b.setUint8(o + i, t.codeUnitAt(i));
+      }
+    }
+    str(0, 'RIFF');
+    b.setUint32(4, 36 + pcm.length * 2, Endian.little);
+    str(8, 'WAVE');
+    str(12, 'fmt ');
+    b.setUint32(16, 16, Endian.little);
+    b.setUint16(20, 1, Endian.little);
+    b.setUint16(22, 1, Endian.little);
+    b.setUint32(24, sr, Endian.little);
+    b.setUint32(28, sr * 2, Endian.little);
+    b.setUint16(32, 2, Endian.little);
+    b.setUint16(34, 16, Endian.little);
+    str(36, 'data');
+    b.setUint32(40, pcm.length * 2, Endian.little);
+    for (int i = 0; i < pcm.length; i++) {
+      b.setInt16(44 + i * 2, pcm[i], Endian.little);
+    }
+    return b.buffer.asUint8List();
+  }
+
+  Future<void> _play(String k) async {
+    try {
+      final path = cfg.m['snd_$k'];
+      await _ap.stop();
+      if (path is String && File(path).existsSync()) {
+        await _ap.play(DeviceFileSource(path));
+        return;
+      }
+      final notes = k == 'a'
+          ? [
+              [880.0, 0.12],
+              [0.0, 0.06],
+              [880.0, 0.12]
+            ]
+          : k == 'm1'
+              ? [
+                  [660.0, 0.12],
+                  [880.0, 0.12],
+                  [1100.0, 0.2]
+                ]
+              : [
+                  [523.0, 0.12],
+                  [659.0, 0.12],
+                  [784.0, 0.12],
+                  [1047.0, 0.35]
+                ];
+      await _ap.play(BytesSource(_tone(notes)));
+    } catch (_) {}
+  }
+
+  void _snd() {
+    final mi = Ctx(cfg).mi;
+    if (cfg.gb('al', false)) {
+      final lim = cfg.gd('lim', 80);
+      final v = mi ? t.speedKmh / 1.609344 : t.speedKmh;
+      if (!_over && v > lim) {
+        _over = true;
+        _play('a');
+      } else if (_over && v < lim - 2) {
+        _over = false;
+      }
+    } else {
+      _over = false;
+    }
+    final d = _dst(t.odoM, mi);
+    final x1 = cfg.gd('x1', 100), x2 = cfg.gd('x2', 1000);
+    final k1 = x1 > 0 ? (d / x1).floor() : 0;
+    final k2 = x2 > 0 ? (d / x2).floor() : 0;
+    if (!_mInit || x1 != _x1p || x2 != _x2p) {
+      _mInit = true;
+      _x1p = x1;
+      _x2p = x2;
+      _k1 = k1;
+      _k2 = k2;
+      return;
+    }
+    final b1 = cfg.gb('m1on', false) && k1 == _k1 + 1;
+    final b2 = cfg.gb('m2on', false) && k2 == _k2 + 1;
+    _k1 = k1;
+    _k2 = k2;
+    if (b2) {
+      _play('m2');
+    } else if (b1) {
+      _play('m1');
+    }
+  }
+
+  Future<void> _pick(String k) async {
+    try {
+      final r = await FilePicker.platform.pickFiles(type: FileType.audio);
+      final path = r?.files.single.path;
+      if (path != null) {
+        cfg.s('snd_$k', path);
+        _play(k);
+      }
+    } catch (_) {}
+  }
+
+  Widget _sndRow(String k, String title) {
+    final path = cfg.m['snd_$k'];
+    final has = path is String;
+    return ListTile(
+      title: Text(title),
+      subtitle: Text(has ? path.split('/').last : 'Som padrão do app'),
+      onTap: () => _pick(k),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton(icon: const Icon(Icons.play_arrow), onPressed: () => _play(k)),
+          if (has) IconButton(icon: const Icon(Icons.close), onPressed: () => cfg.s('snd_$k', null)),
+        ],
+      ),
+    );
+  }
+
+  Widget _numTile(String title, String key, double def, String unit) => ListTile(
+        title: Text(title),
+        subtitle: Text('${cfg.gd(key, def).toStringAsFixed(0)} $unit'),
+        onTap: () => _ajustar(title, cfg.gd(key, def), (v) {
+          if (v > 0) cfg.s(key, v);
+        }),
+      );
 
   Future<void> _bat() async {
     try {
@@ -1043,6 +1198,8 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
   @override
   void dispose() {
     cfg.removeListener(_syncAnim);
+    t.removeListener(_snd);
+    _ap.dispose();
     _anim?.cancel();
     ph.dispose();
     _clockTimer?.cancel();
@@ -2266,6 +2423,16 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
                   _col('ODOs', 'ci_q', x.base, clearable: true),
                   _col('Casas decimais', 'ci_e', x.base, clearable: true),
                 ],
+                _h('SONS'),
+                _sw('Alerta de velocidade', 'al', false, sub: 'Toca ao passar do limite (volta a tocar só depois de baixar)'),
+                _numTile('Limite do alerta', 'lim', 80, x.mi ? 'mph' : 'km/h'),
+                _sndRow('a', 'Som do alerta'),
+                _sw('Som a cada distância (1)', 'm1on', false, sub: 'Conta pelo ODO, na unidade principal'),
+                _numTile('Distância do som 1', 'x1', 100, x.mi ? 'mi' : 'km'),
+                _sndRow('m1', 'Som 1'),
+                _sw('Som a cada distância (2)', 'm2on', false, sub: 'Se coincidir com o som 1, toca só este'),
+                _numTile('Distância do som 2', 'x2', 1000, x.mi ? 'mi' : 'km'),
+                _sndRow('m2', 'Som 2'),
                 _h('TRAVA DE TOQUE'),
                 _sw('Trava por velocidade', 'lockOn', false, sub: 'Bloqueia a tela acima da velocidade escolhida'),
                 _sl('Travar acima de (${x.mi ? 'mph' : 'km/h'})', 'lockV', 5, 200, 20, asInt: true, div: 39),
