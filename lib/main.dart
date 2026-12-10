@@ -564,12 +564,6 @@ class Tracker extends ChangeNotifier {
     save();
   }
 
-  void setOdo(double meters) {
-    odoM = meters;
-    notifyListeners();
-    save();
-  }
-
   void resetMax() {
     maxKmh = 0;
     sumKmh = 0;
