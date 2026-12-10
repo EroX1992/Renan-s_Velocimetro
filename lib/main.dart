@@ -971,6 +971,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
   Timer? _wxTimer;
   bool mirror = false;
   bool editing = false;
+  double barY = 0;
   String? selId;
   String? matchId;
   bool _land = false;
@@ -1920,48 +1921,56 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
                       ),
                     if (editing)
                       Positioned(
-                        top: 0,
+                        top: barY,
                         left: 0,
                         right: 0,
                         child: Material(
                           color: const Color(0xE6101010),
                           child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 0),
+                            child: Wrap(
+                              alignment: WrapAlignment.center,
+                              crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
-                                Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    IconButton(
-                                      visualDensity: VisualDensity.compact,
-                                      icon: const Icon(Icons.chevron_left, color: Colors.white),
-                                      onPressed: page > 0 ? () => pc.animateToPage(page - 1, duration: const Duration(milliseconds: 250), curve: Curves.easeOut) : null,
-                                    ),
-                                    Text('Tela ${page + 1}/3 - 1 dedo move, 2 dedos mudam o tamanho', style: const TextStyle(color: Colors.white70, fontSize: 12)),
-                                    IconButton(
-                                      visualDensity: VisualDensity.compact,
-                                      icon: const Icon(Icons.chevron_right, color: Colors.white),
-                                      onPressed: page < 2 ? () => pc.animateToPage(page + 1, duration: const Duration(milliseconds: 250), curve: Curves.easeOut) : null,
-                                    ),
-                                  ],
+                                IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  icon: const Icon(Icons.chevron_left, color: Colors.white),
+                                  onPressed: page > 0 ? () => pc.animateToPage(page - 1, duration: const Duration(milliseconds: 250), curve: Curves.easeOut) : null,
                                 ),
-                                Row(
-                                  children: [
-                                    TextButton(
-                                      onPressed: () => cfg.layClear([for (final i in _pageBlocks[page]) '${_land ? 'l' : 'p'}:$i']),
-                                      child: const Text('Restaurar esta tela'),
-                                    ),
-                                    TextButton(onPressed: () => cfg.layClear(null), child: const Text('Restaurar tudo')),
-                                    const Spacer(),
-                                    ElevatedButton(
-                                      onPressed: () => setState(() {
-                                        editing = false;
-                                        selId = null;
-                                      }),
-                                      child: const Text('Concluir'),
-                                    ),
-                                  ],
+                                Text('Tela ${page + 1}/3', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                                IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  icon: const Icon(Icons.chevron_right, color: Colors.white),
+                                  onPressed: page < 2 ? () => pc.animateToPage(page + 1, duration: const Duration(milliseconds: 250), curve: Curves.easeOut) : null,
+                                ),
+                                GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onPanUpdate: (d) => setState(() {
+                                    final mx = math.max(0.0, MediaQuery.of(context).size.height - 110);
+                                    barY = (barY + d.delta.dy).clamp(0.0, mx).toDouble();
+                                  }),
+                                  child: const Padding(
+                                    padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                    child: Icon(Icons.open_with, color: Color(0xFFFF2BD6)),
+                                  ),
+                                ),
+                                TextButton(
+                                  style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                                  onPressed: () => cfg.layClear([for (final i in _pageBlocks[page]) '${_land ? 'l' : 'p'}:$i']),
+                                  child: const Text('Restaurar tela', style: TextStyle(fontSize: 12)),
+                                ),
+                                TextButton(
+                                  style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                                  onPressed: () => cfg.layClear(null),
+                                  child: const Text('Restaurar tudo', style: TextStyle(fontSize: 12)),
+                                ),
+                                ElevatedButton(
+                                  style: ElevatedButton.styleFrom(visualDensity: VisualDensity.compact),
+                                  onPressed: () => setState(() {
+                                    editing = false;
+                                    selId = null;
+                                  }),
+                                  child: const Text('Concluir'),
                                 ),
                               ],
                             ),
