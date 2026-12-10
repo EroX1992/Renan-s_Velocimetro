@@ -447,6 +447,18 @@ class Tracker extends ChangeNotifier {
   double heading = 0, altM = 0;
   int nAvg = 0;
   bool gpsOk = false;
+  double accM = -1;
+  DateTime? lastFix;
+
+  /// Forca do sinal de GPS: 0 = sem sinal, 1 = fraco, 2 = medio, 3 = forte.
+  int get sig {
+    final f = lastFix;
+    if (f == null || DateTime.now().difference(f).inSeconds > 5) return 0;
+    if (accM < 0) return 0;
+    if (accM <= 10) return 3;
+    if (accM <= 20) return 2;
+    return 1;
+  }
   double? lat, lon;
   String status = 'Aguardando GPS...';
   StreamSubscription<Position>? _sub;
@@ -515,6 +527,8 @@ class Tracker extends ChangeNotifier {
   }
 
   void _onPos(Position p) {
+    accM = p.accuracy;
+    lastFix = DateTime.now();
     if (p.accuracy > 40) {
       gpsOk = false;
       status = 'Sinal de GPS fraco';
@@ -1114,6 +1128,18 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
+          Icon(
+            Icons.satellite_alt,
+            size: hh * 1.0,
+            color: t.sig == 3
+                ? const Color(0xFF2EE66B)
+                : t.sig == 2
+                    ? const Color(0xFFFFEB3B)
+                    : t.sig == 1
+                        ? const Color(0xFFFF9800)
+                        : x.lc.withOpacity(0.25),
+          ),
+          SizedBox(width: hh * 0.35),
           x.seg(batt < 0 ? ' --' : batt.toString().padLeft(3, ' '), hh),
           SizedBox(width: hh * 0.12),
           Text('%', style: TextStyle(color: x.lc, fontSize: hh * 0.7, fontWeight: FontWeight.w600)),
