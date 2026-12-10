@@ -107,6 +107,9 @@ jobs:
       - name: Baixar dependencias
         run: flutter pub get
 
+      - name: Verificar o codigo (mostra os erros de forma curta)
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
       - name: Compilar o APK
         run: flutter build apk --release
 
