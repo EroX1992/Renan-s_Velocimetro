@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:battery_plus/battery_plus.dart';
@@ -33,6 +34,7 @@ const Map<String, String> _dig = {
   '7': 'abc',
   '8': 'abcdefg',
   '9': 'abcdfg',
+  '-': 'g',
 };
 
 const Map<String, String> _gl = {
@@ -46,6 +48,7 @@ const Map<String, String> _gl = {
   '7': 'XXXXX/....X/....X/...X./..X../..X../..X../..X..',
   '8': '.XXX./X...X/X...X/.XXX./X...X/X...X/X...X/.XXX.',
   '9': '.XXX./X...X/X...X/.XXXX/....X/....X/X...X/.XXX.',
+  '-': '...../...../...../.XXX./...../...../...../.....',
 };
 
 Path _mkPath(List<double> v) {
@@ -232,17 +235,39 @@ class _SegPainter extends CustomPainter {
 class Cfg extends ChangeNotifier {
   Map<String, dynamic> m = {};
   SharedPreferences? _p;
+  int count = 1;
+  int idx = 0;
+  List<String> names = ['Perfil 1'];
 
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
     _p = p;
-    final s = p.getString('cfg');
+    count = math.max(1, math.min(5, p.getInt('pcount') ?? 1));
+    idx = math.max(0, math.min(count - 1, p.getInt('pidx') ?? 0));
+    names = List<String>.from(p.getStringList('pnames') ?? <String>[]);
+    while (names.length < count) {
+      names.add('Perfil ${names.length + 1}');
+    }
+    _loadMap(p);
+    notifyListeners();
+  }
+
+  void _loadMap(SharedPreferences p) {
+    m = {};
+    final s = p.getString('cfg$idx') ?? (idx == 0 ? p.getString('cfg') : null);
     if (s != null) {
       try {
         m = Map<String, dynamic>.from(jsonDecode(s) as Map);
       } catch (_) {}
     }
-    notifyListeners();
+  }
+
+  void _meta() {
+    final p = _p;
+    if (p == null) return;
+    p.setInt('pcount', count);
+    p.setInt('pidx', idx);
+    p.setStringList('pnames', names);
   }
 
   int gi(String k, int d) => m[k] is num ? (m[k] as num).toInt() : d;
@@ -251,24 +276,116 @@ class Cfg extends ChangeNotifier {
   Color gc(String k, Color d) => m[k] is int ? Color(m[k] as int) : d;
   bool has(String k) => m[k] != null;
 
+  /// Ajuste de um bloco: [deslocamento x, deslocamento y (em % da largura), escala].
+  List<double> lay(String key) {
+    final l = m['lay'];
+    if (l is Map && l[key] is List) {
+      final a = (l[key] as List).map((e) => (e as num).toDouble()).toList();
+      if (a.length == 3) return a;
+    }
+    return const [0.0, 0.0, 1.0];
+  }
+
+  void layUpdate(String key, List<double> v) {
+    final l = Map<String, dynamic>.from(m['lay'] is Map ? m['lay'] as Map : <String, dynamic>{});
+    l[key] = v;
+    m['lay'] = l;
+    notifyListeners();
+  }
+
+  void layCommit() {
+    _p?.setString('cfg$idx', jsonEncode(m));
+  }
+
+  void layClear(List<String>? keys) {
+    if (keys == null) {
+      m.remove('lay');
+    } else if (m['lay'] is Map) {
+      final l = Map<String, dynamic>.from(m['lay'] as Map);
+      for (final k in keys) {
+        l.remove(k);
+      }
+      m['lay'] = l;
+    }
+    layCommit();
+    notifyListeners();
+  }
+
   void s(String k, dynamic v) {
     if (v == null) {
       m.remove(k);
     } else {
       m[k] = v;
     }
-    _p?.setString('cfg', jsonEncode(m));
+    _p?.setString('cfg$idx', jsonEncode(m));
+    notifyListeners();
+  }
+
+  void switchTo(int i) {
+    final p = _p;
+    if (p == null || i < 0 || i >= count || i == idx) return;
+    idx = i;
+    _loadMap(p);
+    _meta();
+    notifyListeners();
+  }
+
+  void addProfile() {
+    if (count >= 5) return;
+    count++;
+    names.add('Perfil $count');
+    idx = count - 1;
+    _p?.setString('cfg$idx', jsonEncode(m));
+    _meta();
+    notifyListeners();
+  }
+
+  void rename(String n) {
+    names[idx] = n.length > 16 ? n.substring(0, 16) : n;
+    _meta();
+    notifyListeners();
+  }
+
+  void deleteCurrent() {
+    final p = _p;
+    if (p == null || count < 2) return;
+    for (int i = idx; i < count - 1; i++) {
+      final nxt = p.getString('cfg${i + 1}');
+      if (nxt != null) {
+        p.setString('cfg$i', nxt);
+      } else {
+        p.remove('cfg$i');
+      }
+    }
+    p.remove('cfg${count - 1}');
+    names.removeAt(idx);
+    count--;
+    if (idx >= count) idx = count - 1;
+    _loadMap(p);
+    _meta();
     notifyListeners();
   }
 }
 
 /// Estilo calculado a partir das configuracoes.
 class Ctx {
-  Ctx(this.c, [this.ph = 0.0]);
+  Ctx(this.c, [this.ph = 0.0, DateTime? t, this.sun]) : now = t ?? DateTime.now();
   final Cfg c;
   final double ph;
+  final DateTime now;
+  final bool? sun;
 
-  bool get day => c.gi('mode', 0) == 1;
+  bool get day {
+    final m = c.gi('mode', 0);
+    if (m == 1) return true;
+    if (m == 3 && sun != null) return sun!;
+    if (m >= 2) {
+      final mins = now.hour * 60 + now.minute;
+      final a = c.gi('dayStart', 360), b = c.gi('nightStart', 1080);
+      return a < b ? (mins >= a && mins < b) : (mins >= a || mins < b);
+    }
+    return false;
+  }
   int get sch => c.m.containsKey('sch') ? c.gi('sch', 0) : (c.gb('grad', false) ? 1 : 0);
   bool get grad => sch == 1;
   bool get rb => sch >= 2;
@@ -306,7 +423,7 @@ class Ctx {
       phase: ph,
       dir: c.gi('gdir', 0),
       font: font,
-      ghost: c.gb('ghost', true) ? 0.03 : 0.0,
+      ghost: c.gb('ghost', true) ? c.gd('go', 0.03) : 0.0,
       glow: day ? 0.0 : c.gd(big ? 'glB' : 'glS', 1.0),
       dec: dec,
     );
@@ -329,6 +446,7 @@ class Tracker extends ChangeNotifier {
   double heading = 0, altM = 0;
   int nAvg = 0;
   bool gpsOk = false;
+  double? lat, lon;
   String status = 'Aguardando GPS...';
   StreamSubscription<Position>? _sub;
   Position? _last;
@@ -380,7 +498,7 @@ class Tracker extends ChangeNotifier {
       distanceFilter: 0,
       intervalDuration: const Duration(seconds: 1),
       foregroundNotificationConfig: ForegroundNotificationConfig(
-        notificationTitle: 'Velocímetro',
+        notificationTitle: "Renan KM's SpeedHUD",
         notificationText: 'Contando a distância pelo GPS',
         enableWakeLock: true,
         setOngoing: true,
@@ -404,6 +522,8 @@ class Tracker extends ChangeNotifier {
     }
     gpsOk = true;
     status = '';
+    lat = p.latitude;
+    lon = p.longitude;
     final v = p.speed.isNaN ? 0.0 : p.speed * 3.6;
     speedKmh = v < 2.0 ? 0.0 : v;
     if (!p.heading.isNaN && p.heading >= 0 && speedKmh > 2) heading = p.heading;
@@ -426,8 +546,26 @@ class Tracker extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setOdo(double m) {
+    odoM = m;
+    notifyListeners();
+    save();
+  }
+
+  void setTrip(double m) {
+    tripM = m;
+    notifyListeners();
+    save();
+  }
+
   void resetTrip() {
     tripM = 0;
+    notifyListeners();
+    save();
+  }
+
+  void setOdo(double meters) {
+    odoM = meters;
     notifyListeners();
     save();
   }
@@ -547,6 +685,233 @@ Future<Color?> pickColor(BuildContext context, Color init, String title) {
   );
 }
 
+class _WxPainter extends CustomPainter {
+  _WxPainter(this.code, this.day, this.color, this.bg);
+  final int code;
+  final bool day;
+  final Color color;
+  final Color bg;
+
+  Path _cloud(double cx, double cy, double s) {
+    final p = Path()
+      ..addOval(Rect.fromCircle(center: const Offset(20, 28), radius: 12))
+      ..addOval(Rect.fromCircle(center: const Offset(36, 20), radius: 16))
+      ..addOval(Rect.fromCircle(center: const Offset(50, 28), radius: 11))
+      ..addRRect(RRect.fromRectAndRadius(const Rect.fromLTWH(10, 26, 50, 14), const Radius.circular(7)));
+    final m = Matrix4.identity()
+      ..translate(cx - 35 * s, cy - 22 * s)
+      ..scale(s, s);
+    return p.transform(m.storage);
+  }
+
+  void _drawCloud(Canvas c, double cx, double cy, double s, {bool dark = false}) {
+    final path = _cloud(cx, cy, s);
+    c.drawPath(
+      path,
+      Paint()
+        ..color = bg
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 8
+        ..strokeJoin = StrokeJoin.round,
+    );
+    c.drawPath(path, Paint()..color = dark ? color.withOpacity(0.9) : color);
+  }
+
+  Paint get _line => Paint()
+    ..color = color
+    ..style = PaintingStyle.stroke
+    ..strokeCap = StrokeCap.round;
+
+  void _sun(Canvas c, double x, double y, double r) {
+    c.drawCircle(Offset(x, y), r, Paint()..color = color);
+    final l = _line..strokeWidth = 5;
+    for (int i = 0; i < 8; i++) {
+      final a = i * math.pi / 4;
+      final ca = math.cos(a), sa = math.sin(a);
+      c.drawLine(Offset(x + ca * (r + 5), y + sa * (r + 5)), Offset(x + ca * (r + 12), y + sa * (r + 12)), l);
+    }
+  }
+
+  void _moon(Canvas c, double x, double y, double r) {
+    final outer = Path()..addOval(Rect.fromCircle(center: Offset(x, y), radius: r));
+    final inner = Path()..addOval(Rect.fromCircle(center: Offset(x + r * 0.5, y - r * 0.3), radius: r * 0.85));
+    c.drawPath(Path.combine(PathOperation.difference, outer, inner), Paint()..color = color);
+  }
+
+  void _body(Canvas c, double x, double y, double r) => day ? _sun(c, x, y, r) : _moon(c, x, y, r + 3);
+
+  void _rain(Canvas c, double y, List<double> xs) {
+    final l = _line..strokeWidth = 5;
+    for (final x in xs) {
+      c.drawLine(Offset(x, y), Offset(x - 4, y + 10), l);
+    }
+  }
+
+  void _snow(Canvas c, double y, List<double> xs) {
+    final l = _line..strokeWidth = 2.6;
+    for (final x in xs) {
+      c.drawLine(Offset(x - 4, y), Offset(x + 4, y), l);
+      c.drawLine(Offset(x, y - 4), Offset(x, y + 4), l);
+      c.drawLine(Offset(x - 3, y - 3), Offset(x + 3, y + 3), l);
+      c.drawLine(Offset(x - 3, y + 3), Offset(x + 3, y - 3), l);
+    }
+  }
+
+  void _bolt(Canvas c, double x, double y) {
+    final p = Path()
+      ..moveTo(x + 4, y)
+      ..lineTo(x - 8, y + 20)
+      ..lineTo(x + 1, y + 20)
+      ..lineTo(x - 4, y + 36)
+      ..lineTo(x + 14, y + 12)
+      ..lineTo(x + 4, y + 12)
+      ..lineTo(x + 10, y)
+      ..close();
+    c.drawPath(p, Paint()..color = color);
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.scale(size.width / 100, size.height / 100);
+    final line = _line..strokeWidth = 6;
+    if (code == -1) {
+      _drawCloud(canvas, 50, 48, 1.3);
+      canvas.drawLine(const Offset(24, 82), const Offset(76, 18), line);
+    } else if (code == 0) {
+      _body(canvas, 50, 50, day ? 20 : 21);
+    } else if (code == 1) {
+      _body(canvas, 40, 38, day ? 15 : 14);
+      _drawCloud(canvas, 66, 64, 0.7);
+    } else if (code == 2) {
+      _body(canvas, 38, 36, day ? 14 : 13);
+      _drawCloud(canvas, 58, 58, 1.0);
+    } else if (code == 3) {
+      _drawCloud(canvas, 50, 50, 1.35);
+    } else if (code == 45 || code == 48) {
+      for (int i = 0; i < 4; i++) {
+        final y = 28.0 + i * 16;
+        canvas.drawLine(Offset(20.0 + (i % 2) * 8, y), Offset(80.0 - ((i + 1) % 2) * 8, y), line);
+      }
+    } else if (code >= 95) {
+      _drawCloud(canvas, 50, 38, 1.3, dark: true);
+      _bolt(canvas, 52, 58);
+    } else if (code == 71 || code == 85) {
+      _body(canvas, 36, 30, day ? 12 : 11);
+      _drawCloud(canvas, 58, 44, 1.0);
+      _snow(canvas, 80, const [44, 58, 72]);
+    } else if ((code >= 71 && code <= 77) || code == 86) {
+      _drawCloud(canvas, 50, 40, 1.3);
+      _snow(canvas, 84, const [34, 50, 66]);
+    } else if (const [51, 53, 55, 56, 57, 61, 80, 81].contains(code)) {
+      _body(canvas, 36, 30, day ? 12 : 11);
+      _drawCloud(canvas, 58, 44, 1.0);
+      _rain(canvas, 66, const [46, 58, 70]);
+    } else {
+      _drawCloud(canvas, 50, 38, 1.3);
+      _rain(canvas, 66, const [34, 50, 66]);
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _WxPainter old) => true;
+}
+
+class _WxIcon extends StatelessWidget {
+  const _WxIcon(this.code, this.day, this.color, this.bg, this.size);
+  final int code;
+  final bool day;
+  final Color color;
+  final Color bg;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(width: size, height: size, child: CustomPaint(painter: _WxPainter(code, day, color, bg)));
+  }
+}
+
+class _GuidePainter extends CustomPainter {
+  _GuidePainter(this.xs, this.ys, this.origin);
+  final List<double> xs;
+  final List<double> ys;
+  final Offset origin;
+
+  @override
+  void paint(Canvas c, Size s) {
+    final p = Paint()
+      ..color = const Color(0xFFFF2BD6)
+      ..strokeWidth = 1.2;
+    for (final x in xs) {
+      c.drawLine(Offset(x - origin.dx, 0), Offset(x - origin.dx, s.height), p);
+    }
+    for (final y in ys) {
+      c.drawLine(Offset(0, y - origin.dy), Offset(s.width, y - origin.dy), p);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _GuidePainter old) => true;
+}
+
+Color battColor(int l) {
+  if (l < 0) return Colors.grey;
+  if (l >= 80) return const Color(0xFF00E5FF);
+  if (l >= 40) return const Color(0xFF2EE66B);
+  if (l >= 26) return const Color(0xFFFF9800);
+  return const Color(0xFFFF3B30);
+}
+
+class _BattPainter extends CustomPainter {
+  _BattPainter(this.level, this.color);
+  final int level;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final bw = size.width * 0.92;
+    final body = RRect.fromRectAndRadius(Rect.fromLTWH(0, 0, bw, size.height), Radius.circular(size.height * 0.2));
+    canvas.drawRRect(
+      body,
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = size.height * 0.1,
+    );
+    canvas.drawRect(Rect.fromLTWH(bw, size.height * 0.3, size.width - bw, size.height * 0.4), Paint()..color = color);
+    final f = (level < 0 ? 0 : (level > 100 ? 100 : level)) / 100.0;
+    final inner = Rect.fromLTWH(size.height * 0.18, size.height * 0.18, (bw - size.height * 0.36) * f, size.height * 0.64);
+    canvas.drawRRect(RRect.fromRectAndRadius(inner, Radius.circular(size.height * 0.08)), Paint()..color = color);
+  }
+
+  @override
+  bool shouldRepaint(covariant _BattPainter old) => true;
+}
+
+class _BattIcon extends StatelessWidget {
+  const _BattIcon(this.level, this.charging, this.h);
+  final int level;
+  final bool charging;
+  final double h;
+
+  @override
+  Widget build(BuildContext context) {
+    final w = h * 1.9;
+    return SizedBox(
+      width: w,
+      height: h,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          CustomPaint(size: Size(w, h), painter: _BattPainter(level, battColor(level))),
+          if (charging) Icon(Icons.flash_on, size: h * 0.95, color: Colors.white),
+        ],
+      ),
+    );
+  }
+}
+
 // ===========================================================================
 // APP
 // ===========================================================================
@@ -563,7 +928,7 @@ class VelocimetroApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
-      title: 'Velocímetro',
+      title: "Renan KM's SpeedHUD",
       theme: ThemeData.dark(useMaterial3: true),
       home: const HudPage(),
     );
@@ -584,6 +949,32 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
   Timer? _clockTimer, _batTimer;
   DateTime now = DateTime.now();
   int batt = -1;
+  bool charging = false;
+  StreamSubscription<BatteryState>? _batSub;
+  double? tempC;
+  int? wcode;
+  bool? wDay;
+  int wOff = 0;
+  List<String> sunDates = [];
+  List<DateTime> sunUp = [];
+  List<DateTime> sunDown = [];
+  DateTime? _lastW;
+  Timer? _wxTimer;
+  bool mirror = false;
+  bool editing = false;
+  String? selId;
+  String? matchId;
+  bool _land = false;
+  double _cw = 400;
+  final Map<String, GlobalKey> _bk = {};
+  final GlobalKey _areaKey = GlobalKey();
+  List<double> gx = [];
+  List<double> gy = [];
+  String _gsig = '';
+  String? _dragId;
+  Rect? _r0;
+  List<double> _v0 = const [0.0, 0.0, 1.0];
+  Offset _f0 = Offset.zero;
   int page = 0;
   final ValueNotifier<double> ph = ValueNotifier<double>(0.0);
   Timer? _anim;
@@ -601,12 +992,25 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
     });
     _bat();
     _batTimer = Timer.periodic(const Duration(seconds: 30), (_) => _bat());
+    try {
+      _batSub = Battery().onBatteryStateChanged.listen((st) {
+        if (mounted) setState(() => charging = st == BatteryState.charging);
+      });
+    } catch (_) {}
+    _wxTimer = Timer.periodic(const Duration(seconds: 30), (_) => _weather());
   }
 
   Future<void> _bat() async {
     try {
-      final l = await Battery().batteryLevel;
-      if (mounted) setState(() => batt = l);
+      final b = Battery();
+      final l = await b.batteryLevel;
+      final st = await b.batteryState;
+      if (mounted) {
+        setState(() {
+          batt = l;
+          charging = st == BatteryState.charging;
+        });
+      }
     } catch (_) {}
   }
 
@@ -630,6 +1034,8 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
     ph.dispose();
     _clockTimer?.cancel();
     _batTimer?.cancel();
+    _batSub?.cancel();
+    _wxTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     t.dispose();
     cfg.dispose();
@@ -653,7 +1059,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
         children: [
           x.seg('${_two(now.hour)}:${_two(now.minute)}', hh),
           SizedBox(width: hh * 0.2),
-          Text(_two(now.second), style: TextStyle(color: x.lc, fontSize: hh * 0.5, fontWeight: FontWeight.w600)),
+          x.seg(_two(now.second), hh * 0.55),
         ],
       );
 
@@ -679,7 +1085,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
       mainAxisSize: MainAxisSize.min,
       children: [
         x.lbl('ALT ${x.mi ? 'ft' : 'm'}', hh * 0.45),
-        x.seg(v.round().toString().padLeft(5, ' '), hh),
+        x.seg(v.round().toString().padLeft(x.mi ? 6 : 5, ' '), hh),
       ],
     );
   }
@@ -703,11 +1109,15 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
         ],
       );
 
-  Widget batW(Ctx x, double fs) => Row(
+  Widget batW(Ctx x, double hh) => Row(
         mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          Text(batt < 0 ? '--' : '$batt%', style: TextStyle(color: x.lc, fontSize: fs, fontWeight: FontWeight.w600)),
-          Icon(Icons.battery_full, color: x.lc, size: fs * 1.5),
+          x.seg(batt < 0 ? ' --' : batt.toString().padLeft(3, ' '), hh),
+          SizedBox(width: hh * 0.12),
+          Text('%', style: TextStyle(color: x.lc, fontSize: hh * 0.7, fontWeight: FontWeight.w600)),
+          SizedBox(width: hh * 0.35),
+          _BattIcon(batt, charging, hh * 0.9),
         ],
       );
 
@@ -745,7 +1155,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          x.lbl('ODÔMETRO $unit', fs, ik: ik),
+          x.lbl('ODO $unit', fs, ik: ik),
           FittedBox(fit: BoxFit.scaleDown, child: x.seg(txt, hh, ik: ik, dk: dk, dec: x.c.gd('decS', 0.7))),
         ],
       );
@@ -778,32 +1188,31 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    x.dim(x.seg(clockTxt, chh)),
-                    SizedBox(height: w * 0.025),
-                    x.dim(compassW(x, w * 0.05)),
-                  ],
-                ),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  blk(x, 'clk', x.dim(x.seg(clockTxt, chh))),
+                  SizedBox(height: w * 0.025),
+                  blk(x, 'hg', x.dim(compassW(x, w * 0.05))),
+                ],
               ),
+              Expanded(child: Align(alignment: Alignment.topCenter, child: blk(x, 'wx', x.dim(wxW(x, w * 0.04))))),
               Column(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  if (x.c.gb('trip', true)) x.dim(tripU(x, w * 0.04, x.mi, const ['ci_t'], const ['ci_d'])),
+                  if (x.c.gb('trip', true)) blk(x, 'tripb', x.dim(tripU(x, w * 0.04, x.mi, const ['ci_t'], const ['ci_d']))),
                   SizedBox(height: w * 0.02),
-                  x.dim(odoCol(x, oh, ot, w * 0.025, x.mi ? 'mi' : 'km', const ['ci_o'], const ['ci_d'])),
+                  blk(x, 'oc', x.dim(odoCol(x, oh, ot, w * 0.025, x.mi ? 'mi' : 'km', const ['ci_o'], const ['ci_d']))),
                 ],
               ),
             ],
           ),
           SizedBox(height: h * 0.012),
-          x.dim(altW(x, w * 0.045)),
+          blk(x, 'ac', x.dim(altW(x, w * 0.045))),
           Expanded(
             child: Align(
               alignment: Alignment.centerRight,
-              child: Column(
+              child: blk(x, 'sc', Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
@@ -814,15 +1223,17 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
                   ),
                   if (t.status.isNotEmpty) x.lbl(t.status, w * 0.035),
                 ],
-              ),
+              )),
             ),
           ),
+          Align(alignment: Alignment.centerRight, child: blk(x, 'bl', x.dim(batW(x, w * 0.04)))),
+          SizedBox(height: h * 0.006),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              x.dim(statW(x, 'MAX', t.maxKmh, w * 0.06, 'ci_m', CrossAxisAlignment.start)),
-              x.dim(statW(x, 'AVG', t.avgKmh, w * 0.06, 'ci_a', CrossAxisAlignment.end)),
+              blk(x, 'mc', x.dim(statW(x, 'MAX', t.maxKmh, w * 0.06, 'ci_m', CrossAxisAlignment.start))),
+              blk(x, 'vc', x.dim(statW(x, 'AVG', t.avgKmh, w * 0.06, 'ci_a', CrossAxisAlignment.end))),
             ],
           ),
         ],
@@ -845,37 +1256,38 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
-              children: [x.dim(clockW(x, h * 0.075)), SizedBox(height: h * 0.02), x.dim(compassW(x, h * 0.075))],
+              children: [blk(x, 'clk', x.dim(clockW(x, h * 0.075))), SizedBox(height: h * 0.02), blk(x, 'hg', x.dim(compassW(x, h * 0.075)))],
             ),
           ),
-          Align(alignment: const Alignment(0.06, -1), child: x.dim(altW(x, h * 0.05))),
+          Align(alignment: const Alignment(0.06, -1), child: blk(x, 'ac', x.dim(altW(x, h * 0.05)))),
+          Align(alignment: const Alignment(-0.3, -1), child: blk(x, 'wx', x.dim(wxW(x, h * 0.05)))),
           Align(
             alignment: Alignment.topRight,
-            child: x.dim(odoCol(x, oh, ot, h * 0.03, x.mi ? 'mi' : 'km', const ['ci_o'], const ['ci_d'])),
+            child: blk(x, 'oc', x.dim(odoCol(x, oh, ot, h * 0.03, x.mi ? 'mi' : 'km', const ['ci_o'], const ['ci_d']))),
           ),
           Padding(
             padding: EdgeInsets.only(right: w * 0.12),
             child: Align(
               alignment: const Alignment(1, -0.08),
-              child: spdBlock(x, sh, spdTxt, h * 0.09, x.mi ? 'MPH' : 'KMH', const [], status: true),
+              child: blk(x, 'sc', spdBlock(x, sh, spdTxt, h * 0.09, x.mi ? 'MPH' : 'KMH', const [], status: true)),
             ),
           ),
-          Align(alignment: const Alignment(1, 0.5), child: x.dim(batW(x, h * 0.05))),
+          Align(alignment: const Alignment(1, 0.5), child: blk(x, 'bl', x.dim(batW(x, h * 0.05)))),
           Align(
             alignment: Alignment.bottomLeft,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                x.dim(statW(x, 'MAX', t.maxKmh, h * 0.07, 'ci_m', CrossAxisAlignment.start)),
+                blk(x, 'mc', x.dim(statW(x, 'MAX', t.maxKmh, h * 0.07, 'ci_m', CrossAxisAlignment.start))),
                 SizedBox(height: h * 0.02),
-                x.dim(statW(x, 'AVG', t.avgKmh, h * 0.07, 'ci_a', CrossAxisAlignment.start)),
+                blk(x, 'vc', x.dim(statW(x, 'AVG', t.avgKmh, h * 0.07, 'ci_a', CrossAxisAlignment.start))),
               ],
             ),
           ),
           Align(
             alignment: Alignment.bottomRight,
-            child: x.dim(tripU(x, h * 0.06, x.mi, const ['ci_t'], const ['ci_d'])),
+            child: blk(x, 'tripb', x.dim(tripU(x, h * 0.06, x.mi, const ['ci_t'], const ['ci_d']))),
           ),
         ],
       ),
@@ -904,13 +1316,13 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
-            x.seg(a1.round().toString().padLeft(5, ' '), hh),
+            x.seg(a1.round().toString().padLeft(mm ? 6 : 5, ' '), hh),
             SizedBox(width: hh * 0.15),
             x.lbl(mm ? 'ft' : 'm', hh * 0.5),
             SizedBox(width: hh * 0.2),
             x.lbl('/', hh * 0.6),
             SizedBox(width: hh * 0.2),
-            x.seg(a2.round().toString().padLeft(5, ' '), hh * 0.62),
+            x.seg(a2.round().toString().padLeft(mm ? 5 : 6, ' '), hh * 0.62),
             SizedBox(width: hh * 0.15),
             x.lbl(mm ? 'm' : 'ft', hh * 0.35),
           ],
@@ -983,29 +1395,29 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    x.dim(x.seg(clockTxt, chh)),
+                    blk(x, 'c2', x.dim(x.seg(clockTxt, chh))),
                     SizedBox(height: w * 0.025),
-                    x.dim(compassW(x, w * 0.05)),
+                    blk(x, 'hg2', x.dim(compassW(x, w * 0.05))),
                   ],
                 ),
               ),
               Column(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  x.dim(tripU(x, w * 0.04, m1, kp1, const ['ci_e'])),
+                  blk(x, 't1w', x.dim(tripU(x, w * 0.04, m1, kp1, const ['ci_e']))),
                   SizedBox(height: w * 0.02),
-                  x.dim(odoCol(x, oh1, o1, w * 0.025, m1 ? 'mi' : 'km', ok1, const ['ci_e'])),
+                  blk(x, 'od1w', x.dim(odoCol(x, oh1, o1, w * 0.025, m1 ? 'mi' : 'km', ok1, const ['ci_e']))),
                 ],
               ),
             ],
           ),
           SizedBox(height: h * 0.012),
-          x.dim(altBoth(x, w * 0.045)),
+          blk(x, 'alw2', x.dim(altBoth(x, w * 0.045))),
           Expanded(
             flex: 30,
             child: Align(
               alignment: Alignment.centerRight,
-              child: spdBlock(x, sh1, s1, w * 0.07, m1 ? 'MPH' : 'KMH', kp1, status: true),
+              child: blk(x, 'm1w', spdBlock(x, sh1, s1, w * 0.07, m1 ? 'MPH' : 'KMH', kp1, status: true)),
             ),
           ),
           Expanded(
@@ -1016,22 +1428,25 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  x.dim(tripU(x, w * 0.028, m2, kp2, const ['ci_e'])),
+                  blk(x, 't2w', x.dim(tripU(x, w * 0.028, m2, kp2, const ['ci_e']))),
                   SizedBox(height: w * 0.01),
-                  x.dim(odoCol(x, oh2, o2, w * 0.02, m2 ? 'mi' : 'km', ok2, const ['ci_e'])),
+                  blk(x, 'od2w', x.dim(odoCol(x, oh2, o2, w * 0.02, m2 ? 'mi' : 'km', ok2, const ['ci_e']))),
                   SizedBox(height: w * 0.02),
-                  spdBlock(x, sh2, s2, w * 0.045, m2 ? 'MPH' : 'KMH', kp2),
+                  blk(x, 'm2w', spdBlock(x, sh2, s2, w * 0.045, m2 ? 'MPH' : 'KMH', kp2)),
                 ],
               ),
             ),
           ),
-          Align(alignment: Alignment.centerRight, child: x.dim(batW(x, w * 0.04))),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [blk(x, 'wx2', x.dim(wxW(x, w * 0.04, both: true))), blk(x, 'bt2', x.dim(batW(x, w * 0.04)))],
+          ),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              x.dim(statBoth(x, 'MAX', t.maxKmh, w * 0.05, 'ci_m', CrossAxisAlignment.start)),
-              x.dim(statBoth(x, 'AVG', t.avgKmh, w * 0.05, 'ci_a', CrossAxisAlignment.end)),
+              blk(x, 'mxw', x.dim(statBoth(x, 'MAX', t.maxKmh, w * 0.05, 'ci_m', CrossAxisAlignment.start))),
+              blk(x, 'avw', x.dim(statBoth(x, 'AVG', t.avgKmh, w * 0.05, 'ci_a', CrossAxisAlignment.end))),
             ],
           ),
         ],
@@ -1066,19 +1481,20 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
-              children: [x.dim(clockW(x, h * 0.075)), SizedBox(height: h * 0.02), x.dim(compassW(x, h * 0.075))],
+              children: [blk(x, 'c2', x.dim(clockW(x, h * 0.075))), SizedBox(height: h * 0.02), blk(x, 'hg2', x.dim(compassW(x, h * 0.075)))],
             ),
           ),
-          Align(alignment: const Alignment(-0.28, -1), child: x.dim(altBoth(x, h * 0.05, label: true))),
+          Align(alignment: const Alignment(-0.28, -1), child: blk(x, 'alw2', x.dim(altBoth(x, h * 0.05, label: true)))),
+          Align(alignment: const Alignment(0.12, -1), child: blk(x, 'wx2', x.dim(wxW(x, h * 0.05, both: true)))),
           Align(
             alignment: Alignment.topRight,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                x.dim(odoCol(x, oh1, o1, h * 0.03, m1 ? 'mi' : 'km', ok1, const ['ci_e'])),
+                blk(x, 'od1w', x.dim(odoCol(x, oh1, o1, h * 0.03, m1 ? 'mi' : 'km', ok1, const ['ci_e']))),
                 SizedBox(height: h * 0.015),
-                x.dim(odoCol(x, oh2, o2, h * 0.025, m2 ? 'mi' : 'km', ok2, const ['ci_e'])),
+                blk(x, 'od2w', x.dim(odoCol(x, oh2, o2, h * 0.025, m2 ? 'mi' : 'km', ok2, const ['ci_e']))),
               ],
             ),
           ),
@@ -1088,11 +1504,11 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                spdBlock(x, sh1, s1, h * 0.08, m1 ? 'MPH' : 'KMH', kp1, status: true),
+                blk(x, 'm1w', spdBlock(x, sh1, s1, h * 0.08, m1 ? 'MPH' : 'KMH', kp1, status: true)),
                 SizedBox(width: sh1 * 0.15),
                 Text('/', style: TextStyle(color: x.lc, fontSize: sh1 * 0.6, fontWeight: FontWeight.w300)),
                 SizedBox(width: sh1 * 0.15),
-                spdBlock(x, sh2, s2, h * 0.05, m2 ? 'MPH' : 'KMH', kp2),
+                blk(x, 'm2w', spdBlock(x, sh2, s2, h * 0.05, m2 ? 'MPH' : 'KMH', kp2)),
               ],
             ),
           ),
@@ -1102,9 +1518,9 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                x.dim(statBoth(x, 'MAX', t.maxKmh, h * 0.06, 'ci_m', CrossAxisAlignment.start)),
+                blk(x, 'mxw', x.dim(statBoth(x, 'MAX', t.maxKmh, h * 0.06, 'ci_m', CrossAxisAlignment.start))),
                 SizedBox(width: w * 0.04),
-                x.dim(statBoth(x, 'AVG', t.avgKmh, h * 0.06, 'ci_a', CrossAxisAlignment.start)),
+                blk(x, 'avw', x.dim(statBoth(x, 'AVG', t.avgKmh, h * 0.06, 'ci_a', CrossAxisAlignment.start))),
               ],
             ),
           ),
@@ -1114,11 +1530,11 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                x.dim(batW(x, h * 0.05)),
+                blk(x, 'bt2', x.dim(batW(x, h * 0.05))),
                 SizedBox(height: h * 0.06),
-                x.dim(tripU(x, h * 0.05, m1, kp1, const ['ci_e'])),
+                blk(x, 't1w', x.dim(tripU(x, h * 0.05, m1, kp1, const ['ci_e']))),
                 SizedBox(height: h * 0.01),
-                x.dim(tripU(x, h * 0.035, m2, kp2, const ['ci_e'])),
+                blk(x, 't2w', x.dim(tripU(x, h * 0.035, m2, kp2, const ['ci_e']))),
               ],
             ),
           ),
@@ -1127,46 +1543,397 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
     );
   }
 
+  // ---- modo de edicao: arrastar, pincar e guias (snap) -------------------------
+  static const List<List<String>> _pageBlocks = [
+    ['clk', 'hg', 'ac', 'wx', 'tripb', 'oc', 'sc', 'mc', 'vc', 'bl'],
+    ['c2', 't1w', 'hg2', 'od1w', 'alw2', 'm1w', 't2w', 'od2w', 'm2w', 'wx2', 'bt2', 'mxw', 'avw'],
+    ['sb'],
+  ];
+
+  GlobalKey keyOf(String id) => _bk.putIfAbsent(id, () => GlobalKey());
+
+  Rect? _rectOf(String id) {
+    final c = _bk[id]?.currentContext;
+    if (c == null) return null;
+    final ro = c.findRenderObject();
+    if (ro is! RenderBox || !ro.attached || !ro.hasSize) return null;
+    final tl = ro.localToGlobal(Offset.zero);
+    final br = ro.localToGlobal(Offset(ro.size.width, ro.size.height));
+    return Rect.fromPoints(tl, br);
+  }
+
+  Rect _areaRect() {
+    final c = _areaKey.currentContext;
+    final ro = c?.findRenderObject();
+    if (ro is RenderBox && ro.hasSize) {
+      return ro.localToGlobal(Offset.zero) & ro.size;
+    }
+    return Offset.zero & MediaQuery.of(context).size;
+  }
+
+  double? _best(List<double> a, List<double> b, double thr) {
+    double? m;
+    for (final x in a) {
+      for (final y in b) {
+        final d = y - x;
+        if (d.abs() <= thr && (m == null || d.abs() < m.abs())) m = d;
+      }
+    }
+    return m;
+  }
+
+  void _dragStart(String id, String key, ScaleStartDetails d) {
+    _dragId = id;
+    _v0 = cfg.lay(key);
+    _f0 = d.focalPoint;
+    _r0 = _rectOf(id);
+    gx = [];
+    gy = [];
+    matchId = null;
+    setState(() => selId = id);
+  }
+
+  void _dragUpdate(String id, String key, ScaleUpdateDetails d) {
+    final r0 = _r0;
+    if (_dragId != id || r0 == null) return;
+    final k = _cw / 100;
+    var dx = _v0[0] + (d.focalPoint.dx - _f0.dx) / k;
+    var dy = _v0[1] + (d.focalPoint.dy - _f0.dy) / k;
+    var s = (_v0[2] * d.scale).clamp(0.4, 3.0).toDouble();
+    final pinch = (d.scale - 1.0).abs() > 0.001;
+    Rect rect() => Rect.fromCenter(
+          center: r0.center + Offset((dx - _v0[0]) * k, (dy - _v0[1]) * k),
+          width: r0.width * s / _v0[2],
+          height: r0.height * s / _v0[2],
+        );
+    var p = rect();
+    var nx = <double>[];
+    var ny = <double>[];
+    String? mid;
+    if (cfg.gb('snp', true)) {
+      final area = _areaRect();
+      final others = <String, Rect>{};
+      for (final i in _pageBlocks[page]) {
+        if (i == id) continue;
+        final r = _rectOf(i);
+        if (r != null && r.width > 2 && r.height > 2) others[i] = r;
+      }
+      final xs = <double>[area.left, area.center.dx, area.right];
+      final ys = <double>[area.top, area.center.dy, area.bottom];
+      for (final r in others.values) {
+        xs.addAll([r.left, r.center.dx, r.right]);
+        ys.addAll([r.top, r.center.dy, r.bottom]);
+      }
+      final thr = 1.5 * k;
+      if (pinch) {
+        double? bf;
+        for (final e in others.entries) {
+          for (final f in [e.value.width / p.width, e.value.height / p.height]) {
+            if ((f - 1).abs() < 0.04 && (bf == null || (f - 1).abs() < (bf - 1).abs())) {
+              bf = f;
+              mid = e.key;
+            }
+          }
+        }
+        if (bf != null) {
+          s = (s * bf).clamp(0.4, 3.0).toDouble();
+          p = rect();
+        }
+      } else {
+        final ddx = _best([p.left, p.center.dx, p.right], xs, thr);
+        final ddy = _best([p.top, p.center.dy, p.bottom], ys, thr);
+        if (ddx != null) {
+          dx += ddx / k;
+          p = p.shift(Offset(ddx, 0));
+        }
+        if (ddy != null) {
+          dy += ddy / k;
+          p = p.shift(Offset(0, ddy));
+        }
+      }
+      bool near(double a, List<double> l) => l.any((v) => (a - v).abs() < 0.8);
+      nx = {for (final x in xs) if (near(x, [p.left, p.center.dx, p.right])) x.roundToDouble()}.toList();
+      ny = {for (final y in ys) if (near(y, [p.top, p.center.dy, p.bottom])) y.roundToDouble()}.toList();
+    }
+    final sig = '${nx.join(',')}|${ny.join(',')}|$mid';
+    if (sig != _gsig && (nx.isNotEmpty || ny.isNotEmpty || mid != null)) HapticFeedback.selectionClick();
+    _gsig = sig;
+    gx = nx;
+    gy = ny;
+    matchId = mid;
+    cfg.layUpdate(key, [dx, dy, s]);
+  }
+
+  void _dragEnd() {
+    cfg.layCommit();
+    setState(() {
+      _dragId = null;
+      gx = [];
+      gy = [];
+      matchId = null;
+      _gsig = '';
+    });
+  }
+
+  /// Envolve um bloco: aplica o ajuste salvo e, no modo de edicao, os gestos.
+  Widget blk(Ctx x, String id, Widget child) {
+    final key = '${_land ? 'l' : 'p'}:$id';
+    final v = cfg.lay(key);
+    final k = _cw / 100;
+    Widget inner = child;
+    if (editing) {
+      final hot = selId == id || matchId == id;
+      inner = GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onScaleStart: (d) => _dragStart(id, key, d),
+        onScaleUpdate: (d) => _dragUpdate(id, key, d),
+        onScaleEnd: (d) => _dragEnd(),
+        child: DecoratedBox(
+          position: DecorationPosition.foreground,
+          decoration: BoxDecoration(
+            border: Border.all(color: hot ? const Color(0xFFFF2BD6) : x.lc, width: hot ? 2.0 : 1.0),
+          ),
+          child: child,
+        ),
+      );
+    }
+    return Transform.translate(
+      offset: Offset(v[0] * k, v[1] * k),
+      child: Transform.scale(scale: v[2], child: KeyedSubtree(key: keyOf(id), child: inner)),
+    );
+  }
+
+  // ---- tela 3 (velocidade em tela cheia, com espelho) ------------------------
+  Widget _big(Ctx x, BoxConstraints bc) {
+    final w = bc.maxWidth, h = bc.maxHeight;
+    final txt = spdOf(x).round().toString().padLeft(3, ' ');
+    final sh = math.min(h * 0.96, w * 0.96 / segWidth(txt, 1, 1, x.font));
+    final ax = x.c.gi('mirrorAxis', 0);
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onVerticalDragEnd: (d) {
+        if (!editing && (d.primaryVelocity ?? 0).abs() > 200) setState(() => mirror = !mirror);
+      },
+      child: Center(
+        child: Transform.scale(
+          scaleX: (mirror && ax != 0) ? -1.0 : 1.0,
+          scaleY: (mirror && ax != 1) ? -1.0 : 1.0,
+          child: blk(x, 'sb', x.seg(txt, sh, big: true)),
+        ),
+      ),
+    );
+  }
+
+  // ---- clima ------------------------------------------------------------------
+  IconData _wxIcon(bool day) {
+    final c = wcode ?? 0;
+    if (c == 0) return day ? Icons.wb_sunny : Icons.nightlight_round;
+    if (c <= 2) return day ? Icons.wb_cloudy : Icons.cloud_queue;
+    if (c == 3 || c == 45 || c == 48) return Icons.cloud;
+    if (c >= 95) return Icons.flash_on;
+    if ((c >= 71 && c <= 77) || c == 85 || c == 86) return Icons.ac_unit;
+    return Icons.umbrella;
+  }
+
+  Widget wxW(Ctx x, double hh, {bool both = false}) {
+    if (!x.c.gb('wx', true)) return const SizedBox.shrink();
+    final cc = tempC;
+    final day = sunDay() ?? wDay ?? x.day;
+    final ic = _WxIcon(cc == null ? -1 : (wcode ?? 0), day, x.lc, x.bg, hh * 1.5);
+    if (cc == null) {
+      return Row(mainAxisSize: MainAxisSize.min, children: [ic, SizedBox(width: hh * 0.3), x.lbl('--', hh * 0.8)]);
+    }
+    final f = cc * 9 / 5 + 32;
+    String tv(double v) => v.round().toString().padLeft(3, ' ');
+    Widget one(double v, String u, double k) => Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            x.seg(tv(v), hh * k),
+            SizedBox(width: hh * 0.1),
+            x.lbl('\u00B0$u', hh * 0.6 * k),
+          ],
+        );
+    final first = x.mi ? one(f, 'F', 1.0) : one(cc, 'C', 1.0);
+    final second = x.mi ? one(cc, 'C', 0.62) : one(f, 'F', 0.62);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ic,
+        SizedBox(width: hh * 0.3),
+        first,
+        if (both) ...[
+          SizedBox(width: hh * 0.2),
+          x.lbl('/', hh * 0.7),
+          SizedBox(width: hh * 0.2),
+          second,
+        ],
+      ],
+    );
+  }
+
+  /// Dia ou noite no local do GPS, pelos horarios de nascer e por do sol da API.
+  bool? sunDay() {
+    if (sunDates.isEmpty || sunUp.length != sunDates.length || sunDown.length != sunDates.length) return null;
+    final nowLoc = DateTime.now().toUtc().add(Duration(seconds: wOff));
+    final today = nowLoc.toIso8601String().substring(0, 10);
+    final i = sunDates.indexOf(today);
+    if (i < 0) return null;
+    return nowLoc.isAfter(sunUp[i]) && nowLoc.isBefore(sunDown[i]);
+  }
+
+  Future<void> _weather() async {
+    if (!cfg.gb('wx', true)) return;
+    final lat = t.lat, lon = t.lon;
+    if (lat == null || lon == null) return;
+    final n = DateTime.now();
+    final last = _lastW;
+    if (last != null && n.difference(last).inMinutes < 15) return;
+    _lastW = n;
+    try {
+      final cl = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+      final rq = await cl.getUrl(Uri.parse(
+          'https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=temperature_2m,weather_code,is_day&daily=sunrise,sunset&timezone=auto'));
+      final rs = await rq.close();
+      final body = await rs.transform(utf8.decoder).join();
+      cl.close();
+      final j = jsonDecode(body) as Map;
+      final cur = j['current'] as Map;
+      final off = (j['utc_offset_seconds'] as num?)?.toInt() ?? 0;
+      var dates = <String>[];
+      var ups = <DateTime>[];
+      var downs = <DateTime>[];
+      try {
+        final d = j['daily'] as Map;
+        final tl = List<String>.from(d['time'] as List);
+        final su = List<String>.from(d['sunrise'] as List);
+        final sd = List<String>.from(d['sunset'] as List);
+        final u2 = [for (final e in su) DateTime.parse('${e}Z')];
+        final d2 = [for (final e in sd) DateTime.parse('${e}Z')];
+        dates = tl;
+        ups = u2;
+        downs = d2;
+      } catch (_) {}
+      if (mounted) {
+        setState(() {
+          tempC = (cur['temperature_2m'] as num).toDouble();
+          wcode = (cur['weather_code'] as num).toInt();
+          wDay = (cur['is_day'] as num).toInt() == 1;
+          wOff = off;
+          sunDates = dates;
+          sunUp = ups;
+          sunDown = downs;
+        });
+      }
+    } catch (_) {
+      _lastW = null;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
       animation: Listenable.merge([t, cfg, ph]),
       builder: (c, _) {
-        final x = Ctx(cfg, ph.value);
+        final x = Ctx(cfg, ph.value, now, sunDay());
+        final locked = x.c.gb('lockOn', false) && spdOf(x) > x.c.gd('lockV', 20);
         return Scaffold(
           backgroundColor: x.bg,
           body: SafeArea(
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onLongPress: () => _settings(context),
-              child: Stack(
-                children: [
-                  PageView(
-                    controller: pc,
-                    onPageChanged: (i) => setState(() => page = i),
-                    children: [
-                      LayoutBuilder(builder: (c, bc) => bc.maxWidth > bc.maxHeight ? _mainL(x, bc) : _mainP(x, bc)),
-                      LayoutBuilder(builder: (c, bc) => bc.maxWidth > bc.maxHeight ? _dualL(x, bc) : _dualP(x, bc)),
-                    ],
-                  ),
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: 4,
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
+            child: AbsorbPointer(
+              absorbing: locked && !editing,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: editing ? null : () => _settings(context),
+                child: Stack(
+                  key: _areaKey,
+                  children: [
+                    PageView(
+                      controller: pc,
+                      onPageChanged: (i) => setState(() => page = i),
                       children: [
-                        for (int i = 0; i < 2; i++)
-                          Container(
-                            margin: const EdgeInsets.all(3),
-                            width: 7,
-                            height: 7,
-                            decoration: BoxDecoration(shape: BoxShape.circle, color: x.lc.withOpacity(page == i ? 1.0 : 0.35)),
-                          ),
+                        LayoutBuilder(builder: (c, bc) {
+                          _land = bc.maxWidth > bc.maxHeight;
+                          _cw = bc.maxWidth;
+                          return _land ? _mainL(x, bc) : _mainP(x, bc);
+                        }),
+                        LayoutBuilder(builder: (c, bc) {
+                          _land = bc.maxWidth > bc.maxHeight;
+                          _cw = bc.maxWidth;
+                          return _land ? _dualL(x, bc) : _dualP(x, bc);
+                        }),
+                        LayoutBuilder(builder: (c, bc) {
+                          _land = bc.maxWidth > bc.maxHeight;
+                          _cw = bc.maxWidth;
+                          return _big(x, bc);
+                        }),
                       ],
                     ),
-                  ),
-                ],
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 4,
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          for (int i = 0; i < 3; i++)
+                            Container(
+                              margin: const EdgeInsets.all(3),
+                              width: 7,
+                              height: 7,
+                              decoration: BoxDecoration(shape: BoxShape.circle, color: x.lc.withOpacity(page == i ? 1.0 : 0.35)),
+                            ),
+                        ],
+                      ),
+                    ),
+                    if (editing)
+                      Positioned.fill(
+                        child: IgnorePointer(child: CustomPaint(painter: _GuidePainter(gx, gy, _areaRect().topLeft))),
+                      ),
+                    if (editing)
+                      Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        child: Material(
+                          color: const Color(0xE6101010),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Text('EDITANDO: 1 dedo move, 2 dedos mudam o tamanho', style: TextStyle(color: Colors.white70, fontSize: 12)),
+                                Row(
+                                  children: [
+                                    TextButton(
+                                      onPressed: () => cfg.layClear([for (final i in _pageBlocks[page]) '${_land ? 'l' : 'p'}:$i']),
+                                      child: const Text('Restaurar esta tela'),
+                                    ),
+                                    TextButton(onPressed: () => cfg.layClear(null), child: const Text('Restaurar tudo')),
+                                    const Spacer(),
+                                    ElevatedButton(
+                                      onPressed: () => setState(() {
+                                        editing = false;
+                                        selId = null;
+                                      }),
+                                      child: const Text('Concluir'),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    if (locked)
+                      Positioned(
+                        top: 4,
+                        left: 0,
+                        right: 0,
+                        child: Center(child: Icon(Icons.lock, size: 18, color: x.lc.withOpacity(0.6))),
+                      ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -1243,6 +2010,99 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
     );
   }
 
+  Future<void> _setOdo(BuildContext context, Ctx x) async {
+    final ctrl = TextEditingController(
+      text: (x.mi ? t.odoM / 1609.344 : t.odoM / 1000.0).toStringAsFixed(2).replaceAll('.', ','),
+    );
+    final r = await showDialog<double>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text('Definir ODO (${x.mi ? 'mi' : 'km'})'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: const InputDecoration(helperText: 'Digite o valor total, por exemplo 43200,50'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancelar')),
+          TextButton(
+            onPressed: () {
+              final v = double.tryParse(ctrl.text.trim().replaceAll(',', '.'));
+              Navigator.pop(c, (v != null && v >= 0) ? v : null);
+            },
+            child: const Text('Salvar'),
+          ),
+        ],
+      ),
+    );
+    if (r != null) t.setOdo(x.mi ? r * 1609.344 : r * 1000.0);
+  }
+
+  Future<String?> _texto(String title, String initial) async {
+    final ctl = TextEditingController(text: initial);
+    return showDialog<String>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(title),
+        content: TextField(controller: ctl, maxLength: 16, autofocus: true),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancelar')),
+          TextButton(onPressed: () => Navigator.pop(c, ctl.text), child: const Text('Salvar')),
+        ],
+      ),
+    );
+  }
+
+  Future<bool> _confirmar(String msg) async {
+    final r = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(msg),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancelar')),
+          TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Excluir')),
+        ],
+      ),
+    );
+    return r == true;
+  }
+
+  Widget _timeTile(String title, String key, int def) {
+    final v = cfg.gi(key, def);
+    return ListTile(
+      title: Text(title),
+      trailing: Text('${_two(v ~/ 60)}:${_two(v % 60)}', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+      onTap: () async {
+        final r = await showTimePicker(context: context, initialTime: TimeOfDay(hour: v ~/ 60, minute: v % 60));
+        if (r != null) cfg.s(key, r.hour * 60 + r.minute);
+      },
+    );
+  }
+
+  Future<void> _ajustar(String title, double current, void Function(double) apply) async {
+    final ctl = TextEditingController(text: current.toStringAsFixed(2).replaceAll('.', ','));
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(title),
+        content: TextField(
+          controller: ctl,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: const InputDecoration(helperText: 'Na unidade atual'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancelar')),
+          TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Salvar')),
+        ],
+      ),
+    );
+    if (ok == true) {
+      final v = double.tryParse(ctl.text.replaceAll(',', '.'));
+      if (v != null && v >= 0) apply(v);
+    }
+  }
+
   void _settings(BuildContext context) {
     showModalBottomSheet<void>(
       context: context,
@@ -1256,11 +2116,55 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
             final x = Ctx(cfg);
             return ListView(
               children: [
+                _h('PERFIS (ATÉ 5)'),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      for (int i = 0; i < cfg.count; i++)
+                        ChoiceChip(label: Text(cfg.names[i]), selected: cfg.idx == i, onSelected: (_) => cfg.switchTo(i)),
+                      if (cfg.count < 5) ActionChip(label: const Text('+ Novo'), onPressed: cfg.addProfile),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Row(
+                    children: [
+                      TextButton(
+                        onPressed: () async {
+                          final r = await _texto('Nome do perfil', cfg.names[cfg.idx]);
+                          if (r != null && r.trim().isNotEmpty) cfg.rename(r.trim());
+                        },
+                        child: const Text('Renomear'),
+                      ),
+                      if (cfg.count > 1)
+                        TextButton(
+                          onPressed: () async {
+                            final ok = await _confirmar('Excluir o perfil "${cfg.names[cfg.idx]}"?');
+                            if (ok) cfg.deleteCurrent();
+                          },
+                          child: const Text('Excluir'),
+                        ),
+                    ],
+                  ),
+                ),
                 _h('UNIDADE'),
                 _sw('Milhas (MPH)', 'mi', false, sub: 'Altitude em pés e distâncias em milhas'),
                 _h('APARÊNCIA'),
                 _seg('Fonte dos números', 'font', 0, const ['Segmentos', 'Matriz 5×8']),
-                _seg('Modo', 'mode', 0, const ['Noite', 'Dia (LCD claro)']),
+                _seg('Modo', 'mode', 0, const ['Noite', 'Dia', 'Horário', 'Sol']),
+                if (cfg.gi('mode', 0) == 3)
+                  const ListTile(
+                    dense: true,
+                    title: Text('Sol: usa o nascer e o pôr do sol do local do GPS (precisa de internet). Sem dados, usa a faixa de horário abaixo.'),
+                  ),
+                if (cfg.gi('mode', 0) >= 2) ...[
+                  _timeTile('Começa o modo Dia', 'dayStart', 360),
+                  _timeTile('Começa o modo Noite', 'nightStart', 1080),
+                ],
                 _col('Cor do fundo', 'bg', x.day ? const Color(0xFFC9D3B2) : Colors.black, clearable: true),
                 _seg('Esquema de cores', 'sch', x.sch, const ['Única', 'Gradiente', 'Arco-íris', 'RGB ao vivo']),
                 if (x.sch == 1) ...[
@@ -1272,6 +2176,9 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
                         ActionChip(label: const Text('Vice City'), onPressed: () { cfg.s('g1', 0xFFFF2BD6); cfg.s('g2', 0xFF00E5FF); }),
                         ActionChip(label: const Text('Pôr do sol'), onPressed: () { cfg.s('g1', 0xFFFF9A00); cfg.s('g2', 0xFFFF2BD6); }),
                         ActionChip(label: const Text('Oceano'), onPressed: () { cfg.s('g1', 0xFF00E5FF); cfg.s('g2', 0xFF2F5BFF); }),
+                        ActionChip(label: const Text('Inverno'), onPressed: () { cfg.s('g1', 0xFFCFF6FF); cfg.s('g2', 0xFF2E7DFF); }),
+                        ActionChip(label: const Text('Outono'), onPressed: () { cfg.s('g1', 0xFFFFB347); cfg.s('g2', 0xFFD2451E); }),
+                        ActionChip(label: const Text('Primavera'), onPressed: () { cfg.s('g1', 0xFFA6F25C); cfg.s('g2', 0xFFFF7EB6); }),
                       ],
                     ),
                   ),
@@ -1287,26 +2194,58 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
                 _sl('Brilho neon da velocidade', 'glB', 0, 2, 1, div: 20),
                 _sl('Brilho neon dos números pequenos', 'glS', 0, 2, 1, div: 20),
                 _sl('Opacidade das demais informações', 'op', 0.2, 1, 1, div: 16),
-                _sw('Mostrar segmentos apagados', 'ghost', true, sub: 'Fixo em 3%'),
+                _sw('Mostrar segmentos apagados', 'ghost', true),
+                _sl('Opacidade dos segmentos apagados', 'go', 0, 0.3, 0.03, div: 30),
                 _h('NÚMEROS'),
                 _sw('Mostrar TRIP', 'trip', true),
-                _seg('Casas decimais do odômetro', 'odoDec', 2, const ['0', '2']),
+                _seg('Casas decimais do ODO', 'odoDec', 2, const ['0', '2']),
                 _sl('Tamanho das casas decimais', 'decS', 0.4, 1, 0.7, div: 12),
-                _sl('Zeros à esquerda do odômetro', 'zo', 0, 7, 7, asInt: true, div: 7),
+                _sl('Zeros à esquerda do ODO', 'zo', 0, 7, 7, asInt: true, div: 7),
                 _sl('Zeros à esquerda do TRIP', 'zt', 0, 4, 0, asInt: true, div: 4),
                 if (x.sch == 0) ...[
                   _h('CORES INDIVIDUAIS (TELA 1)'),
-                  _col('Odômetro', 'ci_o', x.base, clearable: true),
+                  _col('ODO', 'ci_o', x.base, clearable: true),
                   _col('TRIP', 'ci_t', x.base, clearable: true),
                   _col('Velocidade máxima', 'ci_m', x.base, clearable: true),
                   _col('Velocidade média', 'ci_a', x.base, clearable: true),
                   _col('Casas decimais', 'ci_d', x.base, clearable: true),
                   _h('CORES INDIVIDUAIS (TELA DUAL)'),
-                  _col('MPH (velocidade e odômetro)', 'ci_p', x.base, clearable: true),
-                  _col('Odômetros', 'ci_q', x.base, clearable: true),
+                  _col('MPH (velocidade e ODO)', 'ci_p', x.base, clearable: true),
+                  _col('ODOs', 'ci_q', x.base, clearable: true),
                   _col('Casas decimais', 'ci_e', x.base, clearable: true),
                 ],
+                _h('TRAVA DE TOQUE'),
+                _sw('Trava por velocidade', 'lockOn', false, sub: 'Bloqueia a tela acima da velocidade escolhida'),
+                _sl('Travar acima de (${x.mi ? 'mph' : 'km/h'})', 'lockV', 5, 200, 20, asInt: true, div: 39),
+                _h('TELA CHEIA E CLIMA'),
+                _seg('Espelho (deslize para cima ou para baixo na tela 3)', 'mirrorAxis', 0, const ['Vertical', 'Horizontal', 'Ambos']),
+                _sw('Mostrar clima', 'wx', true, sub: 'Usa a internet (Open-Meteo) quando conectado'),
+                _h('LAYOUT'),
+                ListTile(
+                  title: const Text('Editar layout'),
+                  subtitle: const Text('Arraste os blocos e use a pinça para mudar o tamanho'),
+                  onTap: () {
+                    Navigator.of(context).pop();
+                    setState(() => editing = true);
+                  },
+                ),
+                _sw('Guias e encaixe (snap)', 'snp', true, sub: 'Alinha com outros blocos e iguala tamanhos'),
+                _h('AJUSTAR QUILOMETRAGEM'),
+                ListTile(
+                  title: const Text('Ajustar ODO'),
+                  subtitle: Text('Atual: ${_dst(t.odoM, x.mi).toStringAsFixed(2).replaceAll('.', ',')} ${x.mi ? 'mi' : 'km'}'),
+                  onTap: () => _ajustar('ODO (${x.mi ? 'mi' : 'km'})', _dst(t.odoM, x.mi), (v) => t.setOdo(v * (x.mi ? 1609.344 : 1000.0))),
+                ),
+                ListTile(
+                  title: const Text('Ajustar TRIP'),
+                  onTap: () => _ajustar('TRIP (${x.mi ? 'mi' : 'km'})', _dst(t.tripM, x.mi), (v) => t.setTrip(v * (x.mi ? 1609.344 : 1000.0))),
+                ),
                 _h('AÇÕES'),
+                ListTile(
+                  title: const Text('Definir ODO'),
+                  subtitle: const Text('Para igualar ao valor do app antigo'),
+                  onTap: () => _setOdo(context, x),
+                ),
                 ListTile(title: const Text('Zerar TRIP'), onTap: t.resetTrip),
                 ListTile(title: const Text('Zerar máxima e média'), onTap: t.resetMax),
                 const SizedBox(height: 24),
