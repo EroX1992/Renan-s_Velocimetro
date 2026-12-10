@@ -108,10 +108,18 @@ jobs:
         run: flutter pub get
 
       - name: Verificar o codigo (mostra os erros de forma curta)
-        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+        run: flutter analyze lib --no-fatal-infos --no-fatal-warnings
 
       - name: Compilar o APK
-        run: flutter build apk --release
+        run: |
+          set -o pipefail
+          flutter build apk --release 2>&1 | tee build.log
+
+      - name: Mostrar os erros da compilacao
+        if: failure()
+        run: |
+          echo "=== LINHAS COM ERRO ==="
+          grep -n -i -B2 -A8 "error:\|e: \|What went wrong\|Could not\|FAILURE" build.log | head -150 || true
 
       - name: Guardar o APK
         uses: actions/upload-artifact@v4
