@@ -661,41 +661,492 @@ String corNome(Color c) {
 }
 
 Future<Color?> pickColor(BuildContext context, Color init, String title) {
-  int r = init.red, g = init.green, b = init.blue;
   return showDialog<Color>(
     context: context,
-    builder: (c) => StatefulBuilder(
-      builder: (c, set) {
-        final col = Color.fromARGB(255, r, g, b);
-        Widget sl(String n, int v, void Function(int) f) => Row(
-              children: [
-                SizedBox(width: 72, child: Text(n)),
-                Expanded(child: Slider(min: 0, max: 255, value: v.toDouble(), onChanged: (d) => set(() => f(d.round())))),
-                SizedBox(width: 32, child: Text('$v')),
-              ],
-            );
-        return AlertDialog(
-          title: Text(title),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(height: 48, decoration: BoxDecoration(color: col, borderRadius: BorderRadius.circular(8))),
-              const SizedBox(height: 8),
-              Text(corNome(col)),
-              Text('#${col.value.toRadixString(16).padLeft(8, '0').substring(2).toUpperCase()}'),
-              sl('Vermelho', r, (v) => r = v),
-              sl('Verde', g, (v) => g = v),
-              sl('Azul', b, (v) => b = v),
-            ],
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancelar')),
-            TextButton(onPressed: () => Navigator.pop(c, col), child: const Text('OK')),
-          ],
+    builder: (c) => _ColorDlg(init: init, title: title),
+  );
+}
+
+Color _hsvc(double h, double s, double v) => HSVColor.fromAHSV(
+      1,
+      h.clamp(0.0, 360.0).toDouble(),
+      s.clamp(0.0, 1.0).toDouble(),
+      v.clamp(0.0, 1.0).toDouble(),
+    ).toColor();
+
+void _pickMarker(Canvas c, Offset o) {
+  c.drawCircle(
+    o,
+    11,
+    Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5
+      ..color = Colors.white,
+  );
+  c.drawCircle(
+    o,
+    9,
+    Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3
+      ..color = Colors.black,
+  );
+}
+
+/// Area que recebe toque/arrasto sem brigar com a rolagem do dialogo.
+class _Touch extends StatelessWidget {
+  const _Touch({required this.onPos, required this.onLock, required this.child});
+  final void Function(Offset p, Size s) onPos;
+  final void Function(bool) onLock;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (c, bc) {
+        final size = Size(bc.maxWidth, bc.maxHeight);
+        return Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (e) {
+            onLock(true);
+            onPos(e.localPosition, size);
+          },
+          onPointerMove: (e) => onPos(e.localPosition, size),
+          onPointerUp: (e) => onLock(false),
+          onPointerCancel: (e) => onLock(false),
+          child: child,
         );
       },
-    ),
-  );
+    );
+  }
+}
+
+class _WheelPainter extends CustomPainter {
+  _WheelPainter(this.h, this.s, this.v);
+  final double h, s, v;
+
+  @override
+  void paint(Canvas c, Size sz) {
+    final r = sz.width / 2;
+    final ctr = Offset(r, r);
+    final rect = Rect.fromCircle(center: ctr, radius: r);
+    c.drawCircle(
+      ctr,
+      r,
+      Paint()
+        ..shader = SweepGradient(colors: [
+          for (final d in [0, 60, 120, 180, 240, 300, 360]) HSVColor.fromAHSV(1, d.toDouble(), 1, 1).toColor(),
+        ]).createShader(rect),
+    );
+    c.drawCircle(
+      ctr,
+      r,
+      Paint()..shader = RadialGradient(colors: [Colors.white, Colors.white.withOpacity(0)]).createShader(rect),
+    );
+    if (v < 1) c.drawCircle(ctr, r, Paint()..color = Colors.black.withOpacity(1 - v));
+    final a = h * math.pi / 180;
+    _pickMarker(c, ctr + Offset(math.cos(a), math.sin(a)) * (r * s));
+  }
+
+  @override
+  bool shouldRepaint(covariant _WheelPainter old) => true;
+}
+
+class _SvPainter extends CustomPainter {
+  _SvPainter(this.h, this.s, this.v);
+  final double h, s, v;
+
+  @override
+  void paint(Canvas c, Size sz) {
+    final rect = Offset.zero & sz;
+    c.drawRect(rect, Paint()..shader = LinearGradient(colors: [Colors.white, _hsvc(h, 1, 1)]).createShader(rect));
+    c.drawRect(
+      rect,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0x00000000), Colors.black],
+        ).createShader(rect),
+    );
+    _pickMarker(c, Offset(s * sz.width, (1 - v) * sz.height));
+  }
+
+  @override
+  bool shouldRepaint(covariant _SvPainter old) => true;
+}
+
+class _SliderPainter extends CustomPainter {
+  _SliderPainter(this.t, this.colors);
+  final double t;
+  final List<Color> colors;
+
+  @override
+  void paint(Canvas c, Size sz) {
+    final track = RRect.fromRectAndRadius(
+      Rect.fromLTWH(0, sz.height / 2 - 7, sz.width, 14),
+      const Radius.circular(4),
+    );
+    c.drawRRect(track, Paint()..shader = LinearGradient(colors: colors).createShader(track.outerRect));
+    final x = 9 + t.clamp(0.0, 1.0) * (sz.width - 18);
+    _pickMarker(c, Offset(x, sz.height / 2));
+  }
+
+  @override
+  bool shouldRepaint(covariant _SliderPainter old) => true;
+}
+
+class _GSlider extends StatelessWidget {
+  const _GSlider({required this.t, required this.colors, required this.onT, required this.onLock});
+  final double t;
+  final List<Color> colors;
+  final ValueChanged<double> onT;
+  final void Function(bool) onLock;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 28,
+      child: _Touch(
+        onLock: onLock,
+        onPos: (p, s) => onT(((p.dx - 9) / (s.width - 18)).clamp(0.0, 1.0).toDouble()),
+        child: CustomPaint(painter: _SliderPainter(t, colors), size: Size.infinite),
+      ),
+    );
+  }
+}
+
+class _NumField extends StatefulWidget {
+  const _NumField({required this.value, required this.max, required this.dec, required this.onChanged});
+  final double value;
+  final double max;
+  final int dec;
+  final ValueChanged<double> onChanged;
+
+  @override
+  State<_NumField> createState() => _NumFieldState();
+}
+
+class _NumFieldState extends State<_NumField> {
+  late final TextEditingController tc;
+  final FocusNode fn = FocusNode();
+
+  String get _txt => widget.value.toStringAsFixed(widget.dec);
+
+  @override
+  void initState() {
+    super.initState();
+    tc = TextEditingController(text: _txt);
+    fn.addListener(() {
+      if (!fn.hasFocus) tc.text = _txt;
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant _NumField old) {
+    super.didUpdateWidget(old);
+    if (!fn.hasFocus) tc.text = _txt;
+  }
+
+  @override
+  void dispose() {
+    tc.dispose();
+    fn.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 64,
+      child: TextField(
+        controller: tc,
+        focusNode: fn,
+        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+        textAlign: TextAlign.end,
+        style: const TextStyle(fontSize: 14),
+        decoration: const InputDecoration(
+          isDense: true,
+          border: OutlineInputBorder(),
+          contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 9),
+        ),
+        onChanged: (t) {
+          final v = double.tryParse(t.replaceAll(',', '.'));
+          if (v != null) widget.onChanged(v.clamp(0.0, widget.max).toDouble());
+        },
+        onSubmitted: (_) => tc.text = _txt,
+      ),
+    );
+  }
+}
+
+class _HexField extends StatefulWidget {
+  const _HexField({required this.color, required this.onChanged});
+  final Color color;
+  final ValueChanged<Color> onChanged;
+
+  @override
+  State<_HexField> createState() => _HexFieldState();
+}
+
+class _HexFieldState extends State<_HexField> {
+  late final TextEditingController tc;
+  final FocusNode fn = FocusNode();
+
+  String get _txt => '#${widget.color.value.toRadixString(16).padLeft(8, '0').substring(2)}';
+
+  @override
+  void initState() {
+    super.initState();
+    tc = TextEditingController(text: _txt);
+    fn.addListener(() {
+      if (!fn.hasFocus) tc.text = _txt;
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant _HexField old) {
+    super.didUpdateWidget(old);
+    if (!fn.hasFocus) tc.text = _txt;
+  }
+
+  @override
+  void dispose() {
+    tc.dispose();
+    fn.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 112,
+      child: TextField(
+        controller: tc,
+        focusNode: fn,
+        style: const TextStyle(fontSize: 15),
+        inputFormatters: [
+          FilteringTextInputFormatter.allow(RegExp('[#0-9a-fA-F]')),
+          LengthLimitingTextInputFormatter(7),
+        ],
+        decoration: const InputDecoration(
+          isDense: true,
+          border: OutlineInputBorder(),
+          contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 9),
+        ),
+        onChanged: (t) {
+          final h = t.replaceAll('#', '');
+          if (h.length == 6) {
+            final n = int.tryParse(h, radix: 16);
+            if (n != null) widget.onChanged(Color(0xFF000000 | n));
+          }
+        },
+        onSubmitted: (_) => tc.text = _txt,
+      ),
+    );
+  }
+}
+
+class _ColorDlg extends StatefulWidget {
+  const _ColorDlg({required this.init, required this.title});
+  final Color init;
+  final String title;
+
+  @override
+  State<_ColorDlg> createState() => _ColorDlgState();
+}
+
+class _ColorDlgState extends State<_ColorDlg> {
+  double h = 0, s = 0, v = 0;
+  bool lock = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _from(widget.init);
+  }
+
+  void _from(Color c) {
+    final hv = HSVColor.fromColor(c);
+    if (hv.saturation > 0.0001 && hv.value > 0.0001) h = hv.hue;
+    s = hv.saturation;
+    v = hv.value;
+  }
+
+  Color get col => _hsvc(h, s, v);
+
+  void _lk(bool b) {
+    if (lock != b) setState(() => lock = b);
+  }
+
+  void _rgb(int i, double val) {
+    final c = col;
+    final a = [c.red, c.green, c.blue];
+    a[i] = val.round().clamp(0, 255).toInt();
+    setState(() => _from(Color.fromARGB(255, a[0], a[1], a[2])));
+  }
+
+  Widget _row(String n, double t, List<Color> cols, ValueChanged<double> onT, double value, double max, int dec, ValueChanged<double> onNum) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        children: [
+          SizedBox(width: 18, child: Text(n)),
+          const SizedBox(width: 6),
+          Expanded(child: _GSlider(t: t, colors: cols, onT: onT, onLock: _lk)),
+          const SizedBox(width: 8),
+          _NumField(value: value, max: max, dec: dec, onChanged: onNum),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = col;
+    final sw = MediaQuery.of(context).size.width;
+    final wide = sw >= 560;
+    final cw = math.min(560.0, sw - 56);
+    final wheelSize = wide ? 200.0 : math.min(cw, 230.0);
+    final hues = [for (final d in [0, 60, 120, 180, 240, 300, 360]) _hsvc(d.toDouble(), s, v)];
+
+    final wheel = SizedBox(
+      width: wheelSize,
+      height: wheelSize,
+      child: _Touch(
+        onLock: _lk,
+        onPos: (p, sz) {
+          final r = sz.width / 2;
+          final dx = p.dx - r, dy = p.dy - r;
+          setState(() {
+            h = (math.atan2(dy, dx) * 180 / math.pi + 360) % 360;
+            s = (math.sqrt(dx * dx + dy * dy) / r).clamp(0.0, 1.0).toDouble();
+          });
+        },
+        child: CustomPaint(painter: _WheelPainter(h, s, v)),
+      ),
+    );
+    final svW = wide ? 200.0 : cw;
+    final svH = wide ? 200.0 : 130.0;
+    final sv = SizedBox(
+      width: svW,
+      height: svH,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(8),
+        child: _Touch(
+          onLock: _lk,
+          onPos: (p, sz) => setState(() {
+            s = (p.dx / sz.width).clamp(0.0, 1.0).toDouble();
+            v = (1 - p.dy / sz.height).clamp(0.0, 1.0).toDouble();
+          }),
+          child: CustomPaint(painter: _SvPainter(h, s, v)),
+        ),
+      ),
+    );
+
+    final hsvRows = Column(children: [
+      _row('H', h / 360, hues, (t) => setState(() => h = t * 360), h, 360, 1, (x) => setState(() => h = x)),
+      _row('S', s, [_hsvc(h, 0, v), _hsvc(h, 1, v)], (t) => setState(() => s = t), s * 100, 100, 1, (x) => setState(() => s = x / 100)),
+      _row('V', v, [_hsvc(h, s, 0), _hsvc(h, s, 1)], (t) => setState(() => v = t), v * 100, 100, 1, (x) => setState(() => v = x / 100)),
+    ]);
+    final rgbRows = Column(children: [
+      _row('R', c.red / 255, [Color.fromARGB(255, 0, c.green, c.blue), Color.fromARGB(255, 255, c.green, c.blue)], (t) => _rgb(0, t * 255), c.red.toDouble(), 255, 0, (x) => _rgb(0, x)),
+      _row('G', c.green / 255, [Color.fromARGB(255, c.red, 0, c.blue), Color.fromARGB(255, c.red, 255, c.blue)], (t) => _rgb(1, t * 255), c.green.toDouble(), 255, 0, (x) => _rgb(1, x)),
+      _row('B', c.blue / 255, [Color.fromARGB(255, c.red, c.green, 0), Color.fromARGB(255, c.red, c.green, 255)], (t) => _rgb(2, t * 255), c.blue.toDouble(), 255, 0, (x) => _rgb(2, x)),
+    ]);
+
+    return AlertDialog(
+      insetPadding: const EdgeInsets.all(12),
+      title: Text(widget.title),
+      content: SizedBox(
+        width: cw,
+        child: SingleChildScrollView(
+          physics: lock ? const NeverScrollableScrollPhysics() : null,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: GestureDetector(
+                      onTap: () => setState(() => _from(widget.init)),
+                      child: Container(
+                        height: 44,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(color: widget.init, borderRadius: const BorderRadius.horizontal(left: Radius.circular(8))),
+                        child: Text('Antes', style: TextStyle(fontSize: 11, color: widget.init.computeLuminance() > 0.5 ? Colors.black : Colors.white)),
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: Container(
+                      height: 44,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(color: c, borderRadius: const BorderRadius.horizontal(right: Radius.circular(8))),
+                      child: Text('Novo', style: TextStyle(fontSize: 11, color: c.computeLuminance() > 0.5 ? Colors.black : Colors.white)),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Desfazer (voltar à cor de antes)',
+                    icon: const Icon(Icons.undo),
+                    onPressed: () => setState(() => _from(widget.init)),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Expanded(child: Text(corNome(c), style: const TextStyle(fontSize: 13))),
+                  _HexField(color: c, onChanged: (x) => setState(() => _from(x))),
+                ],
+              ),
+              const SizedBox(height: 10),
+              if (wide)
+                Row(mainAxisAlignment: MainAxisAlignment.center, children: [wheel, const SizedBox(width: 16), sv])
+              else ...[
+                Center(child: wheel),
+                const SizedBox(height: 10),
+                sv,
+              ],
+              const SizedBox(height: 10),
+              if (wide)
+                Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Expanded(child: hsvRows),
+                  const SizedBox(width: 16),
+                  Expanded(child: rgbRows),
+                ])
+              else ...[hsvRows, const SizedBox(height: 4), rgbRows],
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final r in _rgbs)
+                    GestureDetector(
+                      onTap: () => setState(() => _from(Color.fromARGB(255, r[0], r[1], r[2]))),
+                      child: Container(
+                        width: 28,
+                        height: 28,
+                        decoration: BoxDecoration(
+                          color: Color.fromARGB(255, r[0], r[1], r[2]),
+                          shape: BoxShape.circle,
+                          border: Border.all(color: Colors.white24),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
+        TextButton(onPressed: () => Navigator.pop(context, c), child: const Text('OK')),
+      ],
+    );
+  }
 }
 
 class _WxPainter extends CustomPainter {
@@ -2411,93 +2862,4 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
                         ActionChip(label: const Text('Pôr do sol'), onPressed: () { cfg.s('g1', 0xFFFF9A00); cfg.s('g2', 0xFFFF2BD6); }),
                         ActionChip(label: const Text('Oceano'), onPressed: () { cfg.s('g1', 0xFF00E5FF); cfg.s('g2', 0xFF2F5BFF); }),
                         ActionChip(label: const Text('Inverno'), onPressed: () { cfg.s('g1', 0xFFCFF6FF); cfg.s('g2', 0xFF2E7DFF); }),
-                        ActionChip(label: const Text('Outono'), onPressed: () { cfg.s('g1', 0xFFFFB347); cfg.s('g2', 0xFFD2451E); }),
-                        ActionChip(label: const Text('Primavera'), onPressed: () { cfg.s('g1', 0xFFA6F25C); cfg.s('g2', 0xFFFF7EB6); }),
-                      ],
-                    ),
-                  ),
-                  _col('Cor 1', 'g1', const Color(0xFFFF2BD6)),
-                  _col('Cor 2', 'g2', const Color(0xFF00E5FF)),
-                  _seg('Direção', 'gdir', 0, const ['Vertical', 'Horizontal', 'Diagonal']),
-                ] else if (x.rb) ...[
-                  _seg('Direção', 'gdir', 0, const ['Vertical', 'Horizontal', 'Diagonal']),
-                  if (x.sch == 3) _sl('Velocidade do RGB', 'rgbS', 0.05, 1, 0.15, div: 19),
-                ] else
-                  _col('Cor dos números', x.day ? 'cd' : 'cn', x.day ? const Color(0xFF1F2E16) : const Color(0xFF7CFF4F)),
-                _h('BRILHO E DESTAQUE'),
-                _sl('Brilho neon da velocidade', 'glB', 0, 2, 1, div: 20),
-                _sl('Brilho neon dos números pequenos', 'glS', 0, 2, 1, div: 20),
-                _sl('Opacidade das demais informações', 'op', 0.2, 1, 1, div: 16),
-                _sw('Mostrar segmentos apagados', 'ghost', true),
-                _sl('Opacidade dos segmentos apagados', 'go', 0, 0.3, 0.03, div: 30),
-                _h('NÚMEROS'),
-                _sw('Mostrar TRIP', 'trip', true),
-                _seg('Casas decimais do ODO', 'odoDec', 2, const ['0', '2']),
-                _sl('Tamanho das casas decimais', 'decS', 0.4, 1, 0.7, div: 12),
-                _sl('Zeros à esquerda do ODO', 'zo', 0, 7, 7, asInt: true, div: 7),
-                _sl('Zeros à esquerda do TRIP', 'zt', 0, 4, 0, asInt: true, div: 4),
-                if (x.sch == 0) ...[
-                  _h('CORES INDIVIDUAIS (TELA 1)'),
-                  _col('ODO', 'ci_o', x.base, clearable: true),
-                  _col('TRIP', 'ci_t', x.base, clearable: true),
-                  _col('Velocidade máxima', 'ci_m', x.base, clearable: true),
-                  _col('Velocidade média', 'ci_a', x.base, clearable: true),
-                  _col('Casas decimais', 'ci_d', x.base, clearable: true),
-                  _h('CORES INDIVIDUAIS (TELA DUAL)'),
-                  _col('MPH (velocidade e ODO)', 'ci_p', x.base, clearable: true),
-                  _col('ODOs', 'ci_q', x.base, clearable: true),
-                  _col('Casas decimais', 'ci_e', x.base, clearable: true),
-                ],
-                _h('SONS'),
-                _sw('Alerta de velocidade', 'al', false, sub: 'Toca ao passar do limite (volta a tocar só depois de baixar)'),
-                _numTile('Limite do alerta', 'lim', 80, x.mi ? 'mph' : 'km/h'),
-                _sndRow('a', 'Som do alerta'),
-                _sw('Som a cada distância (1)', 'm1on', false, sub: 'Conta pelo ODO, na unidade principal'),
-                _numTile('Distância do som 1', 'x1', 100, x.mi ? 'mi' : 'km'),
-                _sndRow('m1', 'Som 1'),
-                _sw('Som a cada distância (2)', 'm2on', false, sub: 'Se coincidir com o som 1, toca só este'),
-                _numTile('Distância do som 2', 'x2', 1000, x.mi ? 'mi' : 'km'),
-                _sndRow('m2', 'Som 2'),
-                _h('TRAVA DE TOQUE'),
-                _sw('Trava por velocidade', 'lockOn', false, sub: 'Bloqueia a tela acima da velocidade escolhida'),
-                _sl('Travar acima de (${x.mi ? 'mph' : 'km/h'})', 'lockV', 5, 200, 20, asInt: true, div: 39),
-                _h('TELA CHEIA E CLIMA'),
-                _seg('Espelho (deslize para cima ou para baixo na tela 3)', 'mirrorAxis', 0, const ['Vertical', 'Horizontal', 'Ambos']),
-                _sw('Mostrar clima', 'wx', true, sub: 'Usa a internet (Open-Meteo) quando conectado'),
-                _h('LAYOUT'),
-                ListTile(
-                  title: const Text('Editar layout'),
-                  subtitle: const Text('Arraste os blocos e use a pinça para mudar o tamanho'),
-                  onTap: () {
-                    Navigator.of(context).pop();
-                    setState(() => editing = true);
-                  },
-                ),
-                _sw('Guias e encaixe (snap)', 'snp', true, sub: 'Alinha com outros blocos e iguala tamanhos'),
-                _h('AJUSTAR QUILOMETRAGEM'),
-                ListTile(
-                  title: const Text('Ajustar ODO'),
-                  subtitle: Text('Atual: ${_dst(t.odoM, x.mi).toStringAsFixed(2).replaceAll('.', ',')} ${x.mi ? 'mi' : 'km'}'),
-                  onTap: () => _ajustar('ODO (${x.mi ? 'mi' : 'km'})', _dst(t.odoM, x.mi), (v) => t.setOdo(v * (x.mi ? 1609.344 : 1000.0))),
-                ),
-                ListTile(
-                  title: const Text('Ajustar TRIP'),
-                  onTap: () => _ajustar('TRIP (${x.mi ? 'mi' : 'km'})', _dst(t.tripM, x.mi), (v) => t.setTrip(v * (x.mi ? 1609.344 : 1000.0))),
-                ),
-                _h('AÇÕES'),
-                ListTile(
-                  title: const Text('Definir ODO'),
-                  subtitle: const Text('Para igualar ao valor do app antigo'),
-                  onTap: () => _setOdo(context, x),
-                ),
-                ListTile(title: const Text('Zerar TRIP'), onTap: t.resetTrip),
-                ListTile(title: const Text('Zerar máxima e média'), onTap: t.resetMax),
-                const SizedBox(height: 24),
-              ],
-            );
-          },
-        ),
-      ),
-    );
-  }
-}
+                        ActionChip(label: const Text('Outono'), onPressed: () { cfg.s('g1', 0x
