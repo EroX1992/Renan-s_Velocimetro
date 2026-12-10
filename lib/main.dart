@@ -242,6 +242,7 @@ class Cfg extends ChangeNotifier {
   int count = 1;
   int idx = 0;
   List<String> names = ['Perfil 1'];
+  final ValueNotifier<int> layTick = ValueNotifier<int>(0);
 
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
@@ -294,7 +295,7 @@ class Cfg extends ChangeNotifier {
     final l = Map<String, dynamic>.from(m['lay'] is Map ? m['lay'] as Map : <String, dynamic>{});
     l[key] = v;
     m['lay'] = l;
-    notifyListeners();
+    layTick.value++;
   }
 
   void layCommit() {
@@ -974,7 +975,12 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
   Timer? _wxTimer;
   bool mirror = false;
   bool editing = false;
-  double barY = 0;
+  final ValueNotifier<double> barY = ValueNotifier<double>(0);
+  Widget? _frozen;
+  bool _force = false;
+  Map<String, Rect> _oth = {};
+  List<double> _axs = [];
+  List<double> _ays = [];
   final AudioPlayer _ap = AudioPlayer();
   bool _over = false;
   bool _mInit = false;
@@ -1013,7 +1019,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
     } catch (_) {}
     t.init();
     _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() => now = DateTime.now());
+      if (mounted && _dragId == null) setState(() => now = DateTime.now());
     });
     _bat();
     _batTimer = Timer.periodic(const Duration(seconds: 30), (_) => _bat());
@@ -1199,6 +1205,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
   void dispose() {
     cfg.removeListener(_syncAnim);
     t.removeListener(_snd);
+    barY.dispose();
     _ap.dispose();
     _anim?.cancel();
     ph.dispose();
@@ -1775,6 +1782,20 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
     gx = [];
     gy = [];
     matchId = null;
+    _oth = {};
+    for (final i in _pageBlocks[page]) {
+      if (i == id) continue;
+      final r = _rectOf(i);
+      if (r != null && r.width > 2 && r.height > 2) _oth[i] = r;
+    }
+    final area = _areaRect();
+    _axs = [area.left, area.center.dx, area.right];
+    _ays = [area.top, area.center.dy, area.bottom];
+    for (final r in _oth.values) {
+      _axs.addAll([r.left, r.center.dx, r.right]);
+      _ays.addAll([r.top, r.center.dy, r.bottom]);
+    }
+    _force = true;
     setState(() => selId = id);
   }
 
@@ -1796,19 +1817,9 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
     var ny = <double>[];
     String? mid;
     if (cfg.gb('snp', true)) {
-      final area = _areaRect();
-      final others = <String, Rect>{};
-      for (final i in _pageBlocks[page]) {
-        if (i == id) continue;
-        final r = _rectOf(i);
-        if (r != null && r.width > 2 && r.height > 2) others[i] = r;
-      }
-      final xs = <double>[area.left, area.center.dx, area.right];
-      final ys = <double>[area.top, area.center.dy, area.bottom];
-      for (final r in others.values) {
-        xs.addAll([r.left, r.center.dx, r.right]);
-        ys.addAll([r.top, r.center.dy, r.bottom]);
-      }
+      final others = _oth;
+      final xs = _axs;
+      final ys = _ays;
       final thr = 1.5 * k;
       if (pinch) {
         double? bf;
@@ -1841,12 +1852,17 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
       ny = {for (final y in ys) if (near(y, [p.top, p.center.dy, p.bottom])) y.roundToDouble()}.toList();
     }
     final sig = '${nx.join(',')}|${ny.join(',')}|$mid';
-    if (sig != _gsig && (nx.isNotEmpty || ny.isNotEmpty || mid != null)) HapticFeedback.selectionClick();
+    final changed = sig != _gsig;
+    if (changed && (nx.isNotEmpty || ny.isNotEmpty || mid != null)) HapticFeedback.selectionClick();
     _gsig = sig;
     gx = nx;
     gy = ny;
     matchId = mid;
     cfg.layUpdate(key, [dx, dy, s]);
+    if (changed) {
+      _force = true;
+      setState(() {});
+    }
   }
 
   void _dragEnd() {
@@ -1863,7 +1879,6 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
   /// Envolve um bloco: aplica o ajuste salvo e, no modo de edicao, os gestos.
   Widget blk(Ctx x, String id, Widget child) {
     final key = '${_land ? 'l' : 'p'}:$id';
-    final v = cfg.lay(key);
     final k = _cw / 100;
     Widget inner = child;
     if (editing) {
@@ -1882,9 +1897,16 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
         ),
       );
     }
-    return Transform.translate(
-      offset: Offset(v[0] * k, v[1] * k),
-      child: Transform.scale(scale: v[2], child: KeyedSubtree(key: keyOf(id), child: inner)),
+    return ValueListenableBuilder<int>(
+      valueListenable: cfg.layTick,
+      child: KeyedSubtree(key: keyOf(id), child: RepaintBoundary(child: inner)),
+      builder: (c, _, ch) {
+        final w = cfg.lay(key);
+        return Transform.translate(
+          offset: Offset(w[0] * k, w[1] * k),
+          child: Transform.scale(scale: w[2], child: ch),
+        );
+      },
     );
   }
 
@@ -2020,9 +2042,11 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
     return AnimatedBuilder(
       animation: Listenable.merge([t, cfg, ph]),
       builder: (c, _) {
+        if (_dragId != null && !_force && _frozen != null) return _frozen!;
+        _force = false;
         final x = Ctx(cfg, ph.value, now, sunDay());
         final locked = x.c.gb('lockOn', false) && spdOf(x) > x.c.gd('lockV', 20);
-        return Scaffold(
+        final built = Scaffold(
           backgroundColor: x.bg,
           body: SafeArea(
             child: AbsorbPointer(
@@ -2077,10 +2101,9 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
                         child: IgnorePointer(child: CustomPaint(painter: _GuidePainter(gx, gy, _areaRect().topLeft))),
                       ),
                     if (editing)
-                      Positioned(
-                        top: barY,
-                        left: 0,
-                        right: 0,
+                      ValueListenableBuilder<double>(
+                        valueListenable: barY,
+                        builder: (c, y, ch) => Positioned(top: y, left: 0, right: 0, child: ch!),
                         child: Material(
                           color: const Color(0xE6101010),
                           child: Padding(
@@ -2102,10 +2125,10 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
                                 ),
                                 GestureDetector(
                                   behavior: HitTestBehavior.opaque,
-                                  onPanUpdate: (d) => setState(() {
+                                  onPanUpdate: (d) {
                                     final mx = math.max(0.0, MediaQuery.of(context).size.height - 110);
-                                    barY = (barY + d.delta.dy).clamp(0.0, mx).toDouble();
-                                  }),
+                                    barY.value = (barY.value + d.delta.dy).clamp(0.0, mx).toDouble();
+                                  },
                                   child: const Padding(
                                     padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                                     child: Icon(Icons.open_with, color: Color(0xFFFF2BD6)),
@@ -2147,6 +2170,8 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
             ),
           ),
         );
+        _frozen = built;
+        return built;
       },
     );
   }
