@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 // ===========================================================================
 // FONTES DE SEGMENTOS
@@ -978,6 +979,9 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    try {
+      WakelockPlus.enable();
+    } catch (_) {}
     cfg.load();
     cfg.addListener(_syncAnim);
     t.init();
@@ -1031,6 +1035,9 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
     _batSub?.cancel();
     _wxTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
+    try {
+      WakelockPlus.disable();
+    } catch (_) {}
     t.dispose();
     cfg.dispose();
     super.dispose();
@@ -1844,6 +1851,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
                   children: [
                     PageView(
                       controller: pc,
+                      physics: editing ? const NeverScrollableScrollPhysics() : null,
                       onPageChanged: (i) => setState(() => page = i),
                       children: [
                         LayoutBuilder(builder: (c, bc) {
@@ -1896,7 +1904,22 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                const Text('EDITANDO: 1 dedo move, 2 dedos mudam o tamanho', style: TextStyle(color: Colors.white70, fontSize: 12)),
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    IconButton(
+                                      visualDensity: VisualDensity.compact,
+                                      icon: const Icon(Icons.chevron_left, color: Colors.white),
+                                      onPressed: page > 0 ? () => pc.animateToPage(page - 1, duration: const Duration(milliseconds: 250), curve: Curves.easeOut) : null,
+                                    ),
+                                    Text('Tela ${page + 1}/3 - 1 dedo move, 2 dedos mudam o tamanho', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                                    IconButton(
+                                      visualDensity: VisualDensity.compact,
+                                      icon: const Icon(Icons.chevron_right, color: Colors.white),
+                                      onPressed: page < 2 ? () => pc.animateToPage(page + 1, duration: const Duration(milliseconds: 250), curve: Curves.easeOut) : null,
+                                    ),
+                                  ],
+                                ),
                                 Row(
                                   children: [
                                     TextButton(
