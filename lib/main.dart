@@ -13,6 +13,8 @@ import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+part 'seletor_cor.dart';
+
 // ===========================================================================
 // FONTES DE SEGMENTOS
 // Fonte 0: replica DigiHUD (celula 724 x 1025). Fonte 1: matriz de pontos 5x8.
@@ -379,8 +381,10 @@ class Ctx {
   final double ph;
   final DateTime now;
   final bool? sun;
+  bool? force;
 
   bool get day {
+    if (force != null) return force!;
     final m = c.gi('mode', 0);
     if (m == 1) return true;
     if (m == 3 && sun != null) return sun!;
@@ -397,16 +401,32 @@ class Ctx {
   bool get mi => c.gb('mi', false);
   int get font => c.gi('font', 0);
   Color get base => c.gc(day ? 'cd' : 'cn', day ? const Color(0xFF1F2E16) : const Color(0xFF7CFF4F));
-  Color get bg => c.gc('bg', day ? const Color(0xFFC9D3B2) : Colors.black);
-  Color get g1 => c.gc('g1', const Color(0xFFFF2BD6));
-  Color get g2 => c.gc('g2', const Color(0xFF00E5FF));
+  /// Chave da cor deste modo (cada modo guarda as suas cores).
+  String mk(String k) => '${k}_${day ? 'd' : 'n'}';
+
+  /// Valor salvo para este modo. Valores antigos (sem sufixo) valem so para a noite.
+  dynamic mv(String k) {
+    final v = c.m[mk(k)];
+    if (v != null) return v;
+    return day ? null : c.m[k];
+  }
+
+  Color gcm(String k, Color d) {
+    final v = mv(k);
+    return v is int ? Color(v) : d;
+  }
+
+  Color get bg => gcm('bg', day ? const Color(0xFFC9D3B2) : Colors.black);
+  Color get g1 => gcm('g1', const Color(0xFFFF2BD6));
+  Color get g2 => gcm('g2', const Color(0xFF00E5FF));
   Color get lc => grad ? g1 : (rb ? HSVColor.fromAHSV(1, sch == 3 ? (ph * 360) % 360 : 180.0, 1, 1).toColor() : base);
   double get op => c.gd('op', 1.0);
 
   Color? ov(List<String> ks) {
     if (sch != 0) return null;
     for (final k in ks) {
-      if (c.m[k] is int) return Color(c.m[k] as int);
+      final v = mv(k);
+      if (v is int) return Color(v);
     }
     return null;
   }
@@ -447,7 +467,8 @@ class Ctx {
 // ===========================================================================
 class Tracker extends ChangeNotifier {
   SharedPreferences? _p;
-  double speedKmh = 0, odoM = 0, tripM = 0, maxKmh = 0, sumKmh = 0;
+  double speedKmh = 0, odoM = 0, maxKmh = 0, sumKmh = 0;
+  final List<double> trips = [0, 0, 0, 0, 0];
   double heading = 0, altM = 0;
   int nAvg = 0;
   bool gpsOk = false;
@@ -475,7 +496,9 @@ class Tracker extends ChangeNotifier {
     final p = await SharedPreferences.getInstance();
     _p = p;
     odoM = p.getDouble('odoM') ?? 0;
-    tripM = p.getDouble('tripM') ?? 0;
+    for (int i = 0; i < 5; i++) {
+      trips[i] = p.getDouble(i == 0 ? 'tripM' : 'tripM$i') ?? 0;
+    }
     maxKmh = p.getDouble('maxKmh') ?? 0;
     sumKmh = p.getDouble('sumKmh') ?? 0;
     nAvg = p.getInt('nAvg') ?? 0;
@@ -488,7 +511,9 @@ class Tracker extends ChangeNotifier {
     final p = _p;
     if (p == null) return;
     await p.setDouble('odoM', odoM);
-    await p.setDouble('tripM', tripM);
+    for (int i = 0; i < 5; i++) {
+      await p.setDouble(i == 0 ? 'tripM' : 'tripM$i', trips[i]);
+    }
     await p.setDouble('maxKmh', maxKmh);
     await p.setDouble('sumKmh', sumKmh);
     await p.setInt('nAvg', nAvg);
@@ -553,7 +578,9 @@ class Tracker extends ChangeNotifier {
       final dt = p.timestamp.difference(last.timestamp).inMilliseconds / 1000.0;
       if (dt > 0 && d / dt < 80) {
         odoM += d;
-        tripM += d;
+        for (int i = 0; i < 5; i++) {
+          trips[i] += d;
+        }
       }
     }
     if (speedKmh > 0) {
@@ -571,14 +598,20 @@ class Tracker extends ChangeNotifier {
     save();
   }
 
-  void setTrip(double m) {
-    tripM = m;
+  void setTrip(int i, double m) {
+    trips[i] = m;
     notifyListeners();
     save();
   }
 
-  void resetTrip() {
-    tripM = 0;
+  void resetTrip(int i) {
+    if (i >= 5) {
+      for (int k = 0; k < 5; k++) {
+        trips[k] = 0;
+      }
+    } else {
+      trips[i] = 0;
+    }
     notifyListeners();
     save();
   }
@@ -605,6 +638,7 @@ class Tracker extends ChangeNotifier {
 const List<String> _cards = ['N', 'NE', 'L', 'SE', 'S', 'SO', 'O', 'NO'];
 
 String _two(int n) => n.toString().padLeft(2, '0');
+const List<String> _tn = ['A', 'B', 'C', 'D', 'E'];
 
 double _spd(double kmh, bool mi) => mi ? kmh * 0.621371 : kmh;
 double _dst(double m, bool mi) => mi ? m / 1609.344 : m / 1000.0;
@@ -658,495 +692,6 @@ String corNome(Color c) {
     }
   }
   return (bd == 0 ? '' : 'Mais próxima: ') + _nomes[best];
-}
-
-Future<Color?> pickColor(BuildContext context, Color init, String title) {
-  return showDialog<Color>(
-    context: context,
-    builder: (c) => _ColorDlg(init: init, title: title),
-  );
-}
-
-Color _hsvc(double h, double s, double v) => HSVColor.fromAHSV(
-      1,
-      h.clamp(0.0, 360.0).toDouble(),
-      s.clamp(0.0, 1.0).toDouble(),
-      v.clamp(0.0, 1.0).toDouble(),
-    ).toColor();
-
-void _pickMarker(Canvas c, Offset o) {
-  c.drawCircle(
-    o,
-    11,
-    Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.5
-      ..color = Colors.white,
-  );
-  c.drawCircle(
-    o,
-    9,
-    Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 3
-      ..color = Colors.black,
-  );
-}
-
-/// Area que recebe toque/arrasto sem brigar com a rolagem do dialogo.
-class _Touch extends StatelessWidget {
-  const _Touch({required this.onPos, required this.onLock, required this.child});
-  final void Function(Offset p, Size s) onPos;
-  final void Function(bool) onLock;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (c, bc) {
-        final size = Size(bc.maxWidth, bc.maxHeight);
-        return Listener(
-          behavior: HitTestBehavior.opaque,
-          onPointerDown: (e) {
-            onLock(true);
-            onPos(e.localPosition, size);
-          },
-          onPointerMove: (e) => onPos(e.localPosition, size),
-          onPointerUp: (e) => onLock(false),
-          onPointerCancel: (e) => onLock(false),
-          child: child,
-        );
-      },
-    );
-  }
-}
-
-class _WheelPainter extends CustomPainter {
-  _WheelPainter(this.h, this.s, this.v);
-  final double h, s, v;
-
-  @override
-  void paint(Canvas c, Size sz) {
-    final r = sz.width / 2;
-    final ctr = Offset(r, r);
-    final rect = Rect.fromCircle(center: ctr, radius: r);
-    c.drawCircle(
-      ctr,
-      r,
-      Paint()
-        ..shader = SweepGradient(colors: [
-          for (final d in [0, 60, 120, 180, 240, 300, 360]) HSVColor.fromAHSV(1, d.toDouble(), 1, 1).toColor(),
-        ]).createShader(rect),
-    );
-    c.drawCircle(
-      ctr,
-      r,
-      Paint()..shader = RadialGradient(colors: [Colors.white, Colors.white.withOpacity(0)]).createShader(rect),
-    );
-    if (v < 1) c.drawCircle(ctr, r, Paint()..color = Colors.black.withOpacity(1 - v));
-    final a = h * math.pi / 180;
-    _pickMarker(c, ctr + Offset(math.cos(a), math.sin(a)) * (r * s));
-  }
-
-  @override
-  bool shouldRepaint(covariant _WheelPainter old) => true;
-}
-
-class _SvPainter extends CustomPainter {
-  _SvPainter(this.h, this.s, this.v);
-  final double h, s, v;
-
-  @override
-  void paint(Canvas c, Size sz) {
-    final rect = Offset.zero & sz;
-    c.drawRect(rect, Paint()..shader = LinearGradient(colors: [Colors.white, _hsvc(h, 1, 1)]).createShader(rect));
-    c.drawRect(
-      rect,
-      Paint()
-        ..shader = const LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [Color(0x00000000), Colors.black],
-        ).createShader(rect),
-    );
-    _pickMarker(c, Offset(s * sz.width, (1 - v) * sz.height));
-  }
-
-  @override
-  bool shouldRepaint(covariant _SvPainter old) => true;
-}
-
-class _SliderPainter extends CustomPainter {
-  _SliderPainter(this.t, this.colors);
-  final double t;
-  final List<Color> colors;
-
-  @override
-  void paint(Canvas c, Size sz) {
-    final track = RRect.fromRectAndRadius(
-      Rect.fromLTWH(0, sz.height / 2 - 7, sz.width, 14),
-      const Radius.circular(4),
-    );
-    c.drawRRect(track, Paint()..shader = LinearGradient(colors: colors).createShader(track.outerRect));
-    final x = 9 + t.clamp(0.0, 1.0) * (sz.width - 18);
-    _pickMarker(c, Offset(x, sz.height / 2));
-  }
-
-  @override
-  bool shouldRepaint(covariant _SliderPainter old) => true;
-}
-
-class _GSlider extends StatelessWidget {
-  const _GSlider({required this.t, required this.colors, required this.onT, required this.onLock});
-  final double t;
-  final List<Color> colors;
-  final ValueChanged<double> onT;
-  final void Function(bool) onLock;
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      height: 28,
-      child: _Touch(
-        onLock: onLock,
-        onPos: (p, s) => onT(((p.dx - 9) / (s.width - 18)).clamp(0.0, 1.0).toDouble()),
-        child: CustomPaint(painter: _SliderPainter(t, colors), size: Size.infinite),
-      ),
-    );
-  }
-}
-
-class _NumField extends StatefulWidget {
-  const _NumField({required this.value, required this.max, required this.dec, required this.onChanged});
-  final double value;
-  final double max;
-  final int dec;
-  final ValueChanged<double> onChanged;
-
-  @override
-  State<_NumField> createState() => _NumFieldState();
-}
-
-class _NumFieldState extends State<_NumField> {
-  late final TextEditingController tc;
-  final FocusNode fn = FocusNode();
-
-  String get _txt => widget.value.toStringAsFixed(widget.dec);
-
-  @override
-  void initState() {
-    super.initState();
-    tc = TextEditingController(text: _txt);
-    fn.addListener(() {
-      if (!fn.hasFocus) tc.text = _txt;
-    });
-  }
-
-  @override
-  void didUpdateWidget(covariant _NumField old) {
-    super.didUpdateWidget(old);
-    if (!fn.hasFocus) tc.text = _txt;
-  }
-
-  @override
-  void dispose() {
-    tc.dispose();
-    fn.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: 64,
-      child: TextField(
-        controller: tc,
-        focusNode: fn,
-        keyboardType: const TextInputType.numberWithOptions(decimal: true),
-        textAlign: TextAlign.end,
-        style: const TextStyle(fontSize: 14),
-        decoration: const InputDecoration(
-          isDense: true,
-          border: OutlineInputBorder(),
-          contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 9),
-        ),
-        onChanged: (t) {
-          final v = double.tryParse(t.replaceAll(',', '.'));
-          if (v != null) widget.onChanged(v.clamp(0.0, widget.max).toDouble());
-        },
-        onSubmitted: (_) => tc.text = _txt,
-      ),
-    );
-  }
-}
-
-class _HexField extends StatefulWidget {
-  const _HexField({required this.color, required this.onChanged});
-  final Color color;
-  final ValueChanged<Color> onChanged;
-
-  @override
-  State<_HexField> createState() => _HexFieldState();
-}
-
-class _HexFieldState extends State<_HexField> {
-  late final TextEditingController tc;
-  final FocusNode fn = FocusNode();
-
-  String get _txt => '#${widget.color.value.toRadixString(16).padLeft(8, '0').substring(2)}';
-
-  @override
-  void initState() {
-    super.initState();
-    tc = TextEditingController(text: _txt);
-    fn.addListener(() {
-      if (!fn.hasFocus) tc.text = _txt;
-    });
-  }
-
-  @override
-  void didUpdateWidget(covariant _HexField old) {
-    super.didUpdateWidget(old);
-    if (!fn.hasFocus) tc.text = _txt;
-  }
-
-  @override
-  void dispose() {
-    tc.dispose();
-    fn.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: 112,
-      child: TextField(
-        controller: tc,
-        focusNode: fn,
-        style: const TextStyle(fontSize: 15),
-        inputFormatters: [
-          FilteringTextInputFormatter.allow(RegExp('[#0-9a-fA-F]')),
-          LengthLimitingTextInputFormatter(7),
-        ],
-        decoration: const InputDecoration(
-          isDense: true,
-          border: OutlineInputBorder(),
-          contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 9),
-        ),
-        onChanged: (t) {
-          final h = t.replaceAll('#', '');
-          if (h.length == 6) {
-            final n = int.tryParse(h, radix: 16);
-            if (n != null) widget.onChanged(Color(0xFF000000 | n));
-          }
-        },
-        onSubmitted: (_) => tc.text = _txt,
-      ),
-    );
-  }
-}
-
-class _ColorDlg extends StatefulWidget {
-  const _ColorDlg({required this.init, required this.title});
-  final Color init;
-  final String title;
-
-  @override
-  State<_ColorDlg> createState() => _ColorDlgState();
-}
-
-class _ColorDlgState extends State<_ColorDlg> {
-  double h = 0, s = 0, v = 0;
-  bool lock = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _from(widget.init);
-  }
-
-  void _from(Color c) {
-    final hv = HSVColor.fromColor(c);
-    if (hv.saturation > 0.0001 && hv.value > 0.0001) h = hv.hue;
-    s = hv.saturation;
-    v = hv.value;
-  }
-
-  Color get col => _hsvc(h, s, v);
-
-  void _lk(bool b) {
-    if (lock != b) setState(() => lock = b);
-  }
-
-  void _rgb(int i, double val) {
-    final c = col;
-    final a = [c.red, c.green, c.blue];
-    a[i] = val.round().clamp(0, 255).toInt();
-    setState(() => _from(Color.fromARGB(255, a[0], a[1], a[2])));
-  }
-
-  Widget _row(String n, double t, List<Color> cols, ValueChanged<double> onT, double value, double max, int dec, ValueChanged<double> onNum) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
-      child: Row(
-        children: [
-          SizedBox(width: 18, child: Text(n)),
-          const SizedBox(width: 6),
-          Expanded(child: _GSlider(t: t, colors: cols, onT: onT, onLock: _lk)),
-          const SizedBox(width: 8),
-          _NumField(value: value, max: max, dec: dec, onChanged: onNum),
-        ],
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final c = col;
-    final sw = MediaQuery.of(context).size.width;
-    final wide = sw >= 560;
-    final cw = math.min(560.0, sw - 56);
-    final wheelSize = wide ? 200.0 : math.min(cw, 230.0);
-    final hues = [for (final d in [0, 60, 120, 180, 240, 300, 360]) _hsvc(d.toDouble(), s, v)];
-
-    final wheel = SizedBox(
-      width: wheelSize,
-      height: wheelSize,
-      child: _Touch(
-        onLock: _lk,
-        onPos: (p, sz) {
-          final r = sz.width / 2;
-          final dx = p.dx - r, dy = p.dy - r;
-          setState(() {
-            h = (math.atan2(dy, dx) * 180 / math.pi + 360) % 360;
-            s = (math.sqrt(dx * dx + dy * dy) / r).clamp(0.0, 1.0).toDouble();
-          });
-        },
-        child: CustomPaint(painter: _WheelPainter(h, s, v)),
-      ),
-    );
-    final svW = wide ? 200.0 : cw;
-    final svH = wide ? 200.0 : 130.0;
-    final sv = SizedBox(
-      width: svW,
-      height: svH,
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(8),
-        child: _Touch(
-          onLock: _lk,
-          onPos: (p, sz) => setState(() {
-            s = (p.dx / sz.width).clamp(0.0, 1.0).toDouble();
-            v = (1 - p.dy / sz.height).clamp(0.0, 1.0).toDouble();
-          }),
-          child: CustomPaint(painter: _SvPainter(h, s, v)),
-        ),
-      ),
-    );
-
-    final hsvRows = Column(children: [
-      _row('H', h / 360, hues, (t) => setState(() => h = t * 360), h, 360, 1, (x) => setState(() => h = x)),
-      _row('S', s, [_hsvc(h, 0, v), _hsvc(h, 1, v)], (t) => setState(() => s = t), s * 100, 100, 1, (x) => setState(() => s = x / 100)),
-      _row('V', v, [_hsvc(h, s, 0), _hsvc(h, s, 1)], (t) => setState(() => v = t), v * 100, 100, 1, (x) => setState(() => v = x / 100)),
-    ]);
-    final rgbRows = Column(children: [
-      _row('R', c.red / 255, [Color.fromARGB(255, 0, c.green, c.blue), Color.fromARGB(255, 255, c.green, c.blue)], (t) => _rgb(0, t * 255), c.red.toDouble(), 255, 0, (x) => _rgb(0, x)),
-      _row('G', c.green / 255, [Color.fromARGB(255, c.red, 0, c.blue), Color.fromARGB(255, c.red, 255, c.blue)], (t) => _rgb(1, t * 255), c.green.toDouble(), 255, 0, (x) => _rgb(1, x)),
-      _row('B', c.blue / 255, [Color.fromARGB(255, c.red, c.green, 0), Color.fromARGB(255, c.red, c.green, 255)], (t) => _rgb(2, t * 255), c.blue.toDouble(), 255, 0, (x) => _rgb(2, x)),
-    ]);
-
-    return AlertDialog(
-      insetPadding: const EdgeInsets.all(12),
-      title: Text(widget.title),
-      content: SizedBox(
-        width: cw,
-        child: SingleChildScrollView(
-          physics: lock ? const NeverScrollableScrollPhysics() : null,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: GestureDetector(
-                      onTap: () => setState(() => _from(widget.init)),
-                      child: Container(
-                        height: 44,
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(color: widget.init, borderRadius: const BorderRadius.horizontal(left: Radius.circular(8))),
-                        child: Text('Antes', style: TextStyle(fontSize: 11, color: widget.init.computeLuminance() > 0.5 ? Colors.black : Colors.white)),
-                      ),
-                    ),
-                  ),
-                  Expanded(
-                    child: Container(
-                      height: 44,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(color: c, borderRadius: const BorderRadius.horizontal(right: Radius.circular(8))),
-                      child: Text('Novo', style: TextStyle(fontSize: 11, color: c.computeLuminance() > 0.5 ? Colors.black : Colors.white)),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Desfazer (voltar à cor de antes)',
-                    icon: const Icon(Icons.undo),
-                    onPressed: () => setState(() => _from(widget.init)),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Row(
-                children: [
-                  Expanded(child: Text(corNome(c), style: const TextStyle(fontSize: 13))),
-                  _HexField(color: c, onChanged: (x) => setState(() => _from(x))),
-                ],
-              ),
-              const SizedBox(height: 10),
-              if (wide)
-                Row(mainAxisAlignment: MainAxisAlignment.center, children: [wheel, const SizedBox(width: 16), sv])
-              else ...[
-                Center(child: wheel),
-                const SizedBox(height: 10),
-                sv,
-              ],
-              const SizedBox(height: 10),
-              if (wide)
-                Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Expanded(child: hsvRows),
-                  const SizedBox(width: 16),
-                  Expanded(child: rgbRows),
-                ])
-              else ...[hsvRows, const SizedBox(height: 4), rgbRows],
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (final r in _rgbs)
-                    GestureDetector(
-                      onTap: () => setState(() => _from(Color.fromARGB(255, r[0], r[1], r[2]))),
-                      child: Container(
-                        width: 28,
-                        height: 28,
-                        decoration: BoxDecoration(
-                          color: Color.fromARGB(255, r[0], r[1], r[2]),
-                          shape: BoxShape.circle,
-                          border: Border.all(color: Colors.white24),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
-        TextButton(onPressed: () => Navigator.pop(context, c), child: const Text('OK')),
-      ],
-    );
-  }
 }
 
 class _WxPainter extends CustomPainter {
@@ -1657,6 +1202,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
     cfg.removeListener(_syncAnim);
     t.removeListener(_snd);
     barY.dispose();
+    _edN.dispose();
     _ap.dispose();
     _anim?.cancel();
     ph.dispose();
@@ -1783,14 +1329,6 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
         children: [
           x.lbl(label, hh * 0.45, ik: [key]),
           x.seg(fmtNum(x.mi ? kmh * 0.621371 : kmh, 3), hh, ik: [key], dec: x.c.gd('decS', 0.7)),
-        ],
-      );
-
-  Widget tripW(Ctx x, double hh) => Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          x.lbl('TRIP A', hh * 0.35, ik: const ['ci_t']),
-          x.seg(fmtTrip(distOf(x, t.tripM), x.c.gi('zt', 0)), hh, ik: const ['ci_t'], dk: const ['ci_d'], dec: x.c.gd('decS', 0.7)),
         ],
       );
 
@@ -1938,14 +1476,29 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
   }
 
   // ---- tela 2 (Dual) -------------------------------------------------------
-  Widget tripU(Ctx x, double hh, bool miles, List<String> ik, List<String> dk) => Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          x.lbl('TRIP', hh * 0.4, ik: ik),
-          x.seg(fmtTrip(_dst(t.tripM, miles), x.c.gi('zt', 0)), hh, ik: ik, dk: dk, dec: x.c.gd('decS', 0.7)),
-        ],
-      );
+  List<int> tripsOn(Ctx x) => [for (int i = 0; i < 5; i++) if (x.c.gb('tv$i', i == 0)) i];
+
+  /// Mostra os TRIPs ligados (ou so o primeiro, quando [one] for verdadeiro).
+  Widget tripU(Ctx x, double hh, bool miles, List<String> ik, List<String> dk, {bool one = false}) {
+    var on = tripsOn(x);
+    if (one && on.length > 1) on = [on.first];
+    if (on.isEmpty) return const SizedBox.shrink();
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        for (final i in on)
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              x.lbl('TRIP ${_tn[i]}', hh * 0.4, ik: ik),
+              x.seg(fmtTrip(_dst(t.trips[i], miles), x.c.gi('zt', 0)), hh, ik: ik, dk: dk, dec: x.c.gd('decS', 0.7)),
+            ],
+          ),
+      ],
+    );
+  }
 
   Widget altBoth(Ctx x, double hh, {bool label = false}) {
     final mm = x.mi;
@@ -2047,7 +1600,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
               Column(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  blk(x, 't1w', x.dim(tripU(x, w * 0.04, m1, kp1, const ['ci_e']))),
+                  blk(x, 't1w', x.dim(tripU(x, w * 0.04, m1, kp1, const ['ci_e'], one: true))),
                   SizedBox(height: w * 0.02),
                   blk(x, 'od1w', x.dim(odoCol(x, oh1, o1, w * 0.025, m1 ? 'mi' : 'km', ok1, const ['ci_e']))),
                 ],
@@ -2071,7 +1624,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  blk(x, 't2w', x.dim(tripU(x, w * 0.028, m2, kp2, const ['ci_e']))),
+                  blk(x, 't2w', x.dim(tripU(x, w * 0.028, m2, kp2, const ['ci_e'], one: true))),
                   SizedBox(height: w * 0.01),
                   blk(x, 'od2w', x.dim(odoCol(x, oh2, o2, w * 0.02, m2 ? 'mi' : 'km', ok2, const ['ci_e']))),
                   SizedBox(height: w * 0.02),
@@ -2175,9 +1728,9 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
               children: [
                 blk(x, 'bt2', x.dim(batW(x, h * 0.05))),
                 SizedBox(height: h * 0.06),
-                blk(x, 't1w', x.dim(tripU(x, h * 0.05, m1, kp1, const ['ci_e']))),
+                blk(x, 't1w', x.dim(tripU(x, h * 0.05, m1, kp1, const ['ci_e'], one: true))),
                 SizedBox(height: h * 0.01),
-                blk(x, 't2w', x.dim(tripU(x, h * 0.035, m2, kp2, const ['ci_e']))),
+                blk(x, 't2w', x.dim(tripU(x, h * 0.035, m2, kp2, const ['ci_e'], one: true))),
               ],
             ),
           ),
@@ -2677,22 +2230,67 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
         ),
       );
 
-  Widget _col(String title, String key, Color def, {bool clearable = false}) {
-    final c = cfg.gc(key, def);
+  Ctx? _ex;
+  final ValueNotifier<int> _edN = ValueNotifier<int>(-1);
+
+  Widget _col(String title, String key, Color def, {bool clearable = false, bool per = true}) {
+    final x = _ex ?? Ctx(cfg);
+    final k2 = per ? x.mk(key) : key;
+    final c = per ? x.gcm(key, def) : cfg.gc(key, def);
+    final has = per ? x.mv(key) != null : cfg.has(key);
     return ListTile(
       title: Text(title),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (clearable && cfg.has(key)) IconButton(icon: const Icon(Icons.close), tooltip: 'Voltar ao padrão', onPressed: () => cfg.s(key, null)),
+          if (clearable && has)
+            IconButton(
+              icon: const Icon(Icons.close),
+              tooltip: 'Voltar ao padrão',
+              onPressed: () {
+                cfg.s(k2, null);
+                if (per && !x.day) cfg.s(key, null);
+              },
+            ),
           CircleAvatar(radius: 14, backgroundColor: c),
         ],
       ),
       onTap: () async {
         final r = await pickColor(context, c, title);
-        if (r != null) cfg.s(key, r.value);
+        if (r != null) cfg.s(k2, r.value);
       },
     );
+  }
+
+  Future<int?> _escolherTrip(String title, {bool todos = false}) {
+    final x = Ctx(cfg);
+    return showDialog<int>(
+      context: context,
+      builder: (c) => SimpleDialog(
+        title: Text(title),
+        children: [
+          for (int i = 0; i < 5; i++)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(c, i),
+              child: Text('TRIP ${_tn[i]}   -   ${_dst(t.trips[i], x.mi).toStringAsFixed(2).replaceAll('.', ',')} ${x.mi ? 'mi' : 'km'}'),
+            ),
+          if (todos) SimpleDialogOption(onPressed: () => Navigator.pop(c, 5), child: const Text('Todos os TRIPs')),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _zerarTrip() async {
+    final i = await _escolherTrip('Qual TRIP zerar?', todos: true);
+    if (i == null) return;
+    final ok = await _confirmar(i >= 5 ? 'Tem certeza que quer zerar TODOS os TRIPs?' : 'Tem certeza que quer zerar o TRIP ${_tn[i]}?', ok: 'Zerar');
+    if (ok) t.resetTrip(i);
+  }
+
+  Future<void> _ajustarTrip(Ctx x) async {
+    final i = await _escolherTrip('Qual TRIP ajustar?');
+    if (i == null || i >= 5) return;
+    await _ajustar('TRIP ${_tn[i]} (${x.mi ? 'mi' : 'km'})', _dst(t.trips[i], x.mi), (v) => t.setTrip(i, v * (x.mi ? 1609.344 : 1000.0)));
   }
 
   Future<void> _setOdo(BuildContext context, Ctx x) async {
@@ -2739,14 +2337,14 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
     );
   }
 
-  Future<bool> _confirmar(String msg) async {
+  Future<bool> _confirmar(String msg, {String ok = 'Excluir'}) async {
     final r = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
         title: Text(msg),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancelar')),
-          TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Excluir')),
+          TextButton(onPressed: () => Navigator.pop(c, true), child: Text(ok)),
         ],
       ),
     );
@@ -2789,6 +2387,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
   }
 
   void _settings(BuildContext context) {
+    _edN.value = -1;
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -2796,9 +2395,10 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
       builder: (c) => FractionallySizedBox(
         heightFactor: 0.92,
         child: AnimatedBuilder(
-          animation: Listenable.merge([t, cfg]),
+          animation: Listenable.merge([t, cfg, _edN]),
           builder: (c, _) {
-            final x = Ctx(cfg);
+            final x = Ctx(cfg, 0.0, DateTime.now(), sunDay())..force = (_edN.value < 0 ? null : _edN.value == 1);
+            _ex = x;
             return ListView(
               children: [
                 _h('PERFIS (ATÉ 5)'),
@@ -2850,6 +2450,23 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
                   _timeTile('Começa o modo Dia', 'dayStart', 360),
                   _timeTile('Começa o modo Noite', 'nightStart', 1080),
                 ],
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('Editar as cores do modo'),
+                      const SizedBox(height: 4),
+                      const Text('Noite e Dia guardam cores separadas (fundo, números, gradiente e individuais).', style: TextStyle(fontSize: 12, color: Colors.white60)),
+                      const SizedBox(height: 6),
+                      SegmentedButton<int>(
+                        segments: const [ButtonSegment<int>(value: 0, label: Text('Noite')), ButtonSegment<int>(value: 1, label: Text('Dia'))],
+                        selected: {x.day ? 1 : 0},
+                        onSelectionChanged: (v) => _edN.value = v.first,
+                      ),
+                    ],
+                  ),
+                ),
                 _col('Cor do fundo', 'bg', x.day ? const Color(0xFFC9D3B2) : Colors.black, clearable: true),
                 _seg('Esquema de cores', 'sch', x.sch, const ['Única', 'Gradiente', 'Arco-íris', 'RGB ao vivo']),
                 if (x.sch == 1) ...[
@@ -2858,8 +2475,104 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
                     child: Wrap(
                       spacing: 8,
                       children: [
-                        ActionChip(label: const Text('Vice City'), onPressed: () { cfg.s('g1', 0xFFFF2BD6); cfg.s('g2', 0xFF00E5FF); }),
-                        ActionChip(label: const Text('Pôr do sol'), onPressed: () { cfg.s('g1', 0xFFFF9A00); cfg.s('g2', 0xFFFF2BD6); }),
-                        ActionChip(label: const Text('Oceano'), onPressed: () { cfg.s('g1', 0xFF00E5FF); cfg.s('g2', 0xFF2F5BFF); }),
-                        ActionChip(label: const Text('Inverno'), onPressed: () { cfg.s('g1', 0xFFCFF6FF); cfg.s('g2', 0xFF2E7DFF); }),
-                        ActionChip(label: const Text('Outono'), onPressed: () { cfg.s('g1', 0x
+                        ActionChip(label: const Text('Vice City'), onPressed: () { cfg.s(x.mk('g1'), 0xFFFF2BD6); cfg.s(x.mk('g2'), 0xFF00E5FF); }),
+                        ActionChip(label: const Text('Pôr do sol'), onPressed: () { cfg.s(x.mk('g1'), 0xFFFF9A00); cfg.s(x.mk('g2'), 0xFFFF2BD6); }),
+                        ActionChip(label: const Text('Oceano'), onPressed: () { cfg.s(x.mk('g1'), 0xFF00E5FF); cfg.s(x.mk('g2'), 0xFF2F5BFF); }),
+                        ActionChip(label: const Text('Inverno'), onPressed: () { cfg.s(x.mk('g1'), 0xFFCFF6FF); cfg.s(x.mk('g2'), 0xFF2E7DFF); }),
+                        ActionChip(label: const Text('Outono'), onPressed: () { cfg.s(x.mk('g1'), 0xFFFFB347); cfg.s(x.mk('g2'), 0xFFD2451E); }),
+                        ActionChip(label: const Text('Primavera'), onPressed: () { cfg.s(x.mk('g1'), 0xFFA6F25C); cfg.s(x.mk('g2'), 0xFFFF7EB6); }),
+                      ],
+                    ),
+                  ),
+                  _col('Cor 1', 'g1', const Color(0xFFFF2BD6)),
+                  _col('Cor 2', 'g2', const Color(0xFF00E5FF)),
+                  _seg('Direção', 'gdir', 0, const ['Vertical', 'Horizontal', 'Diagonal']),
+                ] else if (x.rb) ...[
+                  _seg('Direção', 'gdir', 0, const ['Vertical', 'Horizontal', 'Diagonal']),
+                  if (x.sch == 3) _sl('Velocidade do RGB', 'rgbS', 0.05, 1, 0.15, div: 19),
+                ] else
+                  _col('Cor dos números', x.day ? 'cd' : 'cn', x.day ? const Color(0xFF1F2E16) : const Color(0xFF7CFF4F), per: false),
+                _h('BRILHO E DESTAQUE'),
+                _sl('Brilho neon da velocidade', 'glB', 0, 2, 1, div: 20),
+                _sl('Brilho neon dos números pequenos', 'glS', 0, 2, 1, div: 20),
+                _sl('Opacidade das demais informações', 'op', 0.2, 1, 1, div: 16),
+                _sw('Mostrar segmentos apagados', 'ghost', true),
+                _sl('Opacidade dos segmentos apagados', 'go', 0, 0.3, 0.03, div: 30),
+                _h('NÚMEROS'),
+                _sw('Mostrar TRIP', 'trip', true),
+                if (cfg.gb('trip', true))
+                  for (int i = 0; i < 5; i++) _sw('Exibir TRIP ${_tn[i]}', 'tv$i', i == 0, sub: i == 0 ? 'Os 5 TRIPs sempre contam; aqui você escolhe quais aparecem' : null),
+                _seg('Casas decimais do ODO', 'odoDec', 2, const ['0', '2']),
+                _sl('Tamanho das casas decimais', 'decS', 0.4, 1, 0.7, div: 12),
+                _sl('Zeros à esquerda do ODO', 'zo', 0, 7, 7, asInt: true, div: 7),
+                _sl('Zeros à esquerda do TRIP', 'zt', 0, 4, 0, asInt: true, div: 4),
+                if (x.sch == 0) ...[
+                  _h('CORES INDIVIDUAIS (TELA 1)'),
+                  _col('ODO', 'ci_o', x.base, clearable: true),
+                  _col('TRIP', 'ci_t', x.base, clearable: true),
+                  _col('Velocidade máxima', 'ci_m', x.base, clearable: true),
+                  _col('Velocidade média', 'ci_a', x.base, clearable: true),
+                  _col('Casas decimais', 'ci_d', x.base, clearable: true),
+                  _h('CORES INDIVIDUAIS (TELA DUAL)'),
+                  _col('MPH (velocidade e ODO)', 'ci_p', x.base, clearable: true),
+                  _col('ODOs', 'ci_q', x.base, clearable: true),
+                  _col('Casas decimais', 'ci_e', x.base, clearable: true),
+                ],
+                _h('SONS'),
+                _sw('Alerta de velocidade', 'al', false, sub: 'Toca ao passar do limite (volta a tocar só depois de baixar)'),
+                _numTile('Limite do alerta', 'lim', 80, x.mi ? 'mph' : 'km/h'),
+                _sndRow('a', 'Som do alerta'),
+                _sw('Som a cada distância (1)', 'm1on', false, sub: 'Conta pelo ODO, na unidade principal'),
+                _numTile('Distância do som 1', 'x1', 100, x.mi ? 'mi' : 'km'),
+                _sndRow('m1', 'Som 1'),
+                _sw('Som a cada distância (2)', 'm2on', false, sub: 'Se coincidir com o som 1, toca só este'),
+                _numTile('Distância do som 2', 'x2', 1000, x.mi ? 'mi' : 'km'),
+                _sndRow('m2', 'Som 2'),
+                _h('TRAVA DE TOQUE'),
+                _sw('Trava por velocidade', 'lockOn', false, sub: 'Bloqueia a tela acima da velocidade escolhida'),
+                _sl('Travar acima de (${x.mi ? 'mph' : 'km/h'})', 'lockV', 5, 200, 20, asInt: true, div: 39),
+                _h('TELA CHEIA E CLIMA'),
+                _seg('Espelho (deslize para cima ou para baixo na tela 3)', 'mirrorAxis', 0, const ['Vertical', 'Horizontal', 'Ambos']),
+                _sw('Mostrar clima', 'wx', true, sub: 'Usa a internet (Open-Meteo) quando conectado'),
+                _h('LAYOUT'),
+                ListTile(
+                  title: const Text('Editar layout'),
+                  subtitle: const Text('Arraste os blocos e use a pinça para mudar o tamanho'),
+                  onTap: () {
+                    Navigator.of(context).pop();
+                    setState(() => editing = true);
+                  },
+                ),
+                _sw('Guias e encaixe (snap)', 'snp', true, sub: 'Alinha com outros blocos e iguala tamanhos'),
+                _h('AJUSTAR QUILOMETRAGEM'),
+                ListTile(
+                  title: const Text('Ajustar ODO'),
+                  subtitle: Text('Atual: ${_dst(t.odoM, x.mi).toStringAsFixed(2).replaceAll('.', ',')} ${x.mi ? 'mi' : 'km'}'),
+                  onTap: () => _ajustar('ODO (${x.mi ? 'mi' : 'km'})', _dst(t.odoM, x.mi), (v) => t.setOdo(v * (x.mi ? 1609.344 : 1000.0))),
+                ),
+                ListTile(
+                  title: const Text('Ajustar TRIP'),
+                  subtitle: const Text('Você escolhe qual dos 5'),
+                  onTap: () => _ajustarTrip(x),
+                ),
+                _h('AÇÕES'),
+                ListTile(
+                  title: const Text('Definir ODO'),
+                  subtitle: const Text('Para igualar ao valor do app antigo'),
+                  onTap: () => _setOdo(context, x),
+                ),
+                ListTile(
+                  title: const Text('Zerar TRIP'),
+                  subtitle: const Text('Pergunta qual e pede confirmação'),
+                  onTap: _zerarTrip,
+                ),
+                ListTile(title: const Text('Zerar máxima e média'), onTap: t.resetMax),
+                const SizedBox(height: 24),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
