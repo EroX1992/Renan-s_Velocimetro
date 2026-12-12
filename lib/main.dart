@@ -1476,7 +1476,8 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
   }
 
   // ---- tela 2 (Dual) -------------------------------------------------------
-  List<int> tripsOn(Ctx x) => [for (int i = 0; i < 5; i++) if (x.c.gb('tv$i', i == 0)) i];
+  // Os 5 TRIPs contam juntos; so 1 aparece (o escolhido em 'tsel').
+  List<int> tripsOn(Ctx x) => [x.c.gi('tsel', 0).clamp(0, 4)];
 
   /// Mostra os TRIPs ligados (ou so o primeiro, quando [one] for verdadeiro).
   Widget tripU(Ctx x, double hh, bool miles, List<String> ik, List<String> dk, {bool one = false}) {
@@ -2501,7 +2502,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
                 _h('NÚMEROS'),
                 _sw('Mostrar TRIP', 'trip', true),
                 if (cfg.gb('trip', true))
-                  for (int i = 0; i < 5; i++) _sw('Exibir TRIP ${_tn[i]}', 'tv$i', i == 0, sub: i == 0 ? 'Os 5 TRIPs sempre contam; aqui você escolhe quais aparecem' : null),
+                  _seg('TRIP exibido (os 5 sempre contam)', 'tsel', 0, const ['A', 'B', 'C', 'D', 'E']),
                 _seg('Casas decimais do ODO', 'odoDec', 2, const ['0', '2']),
                 _sl('Tamanho das casas decimais', 'decS', 0.4, 1, 0.7, div: 12),
                 _sl('Zeros à esquerda do ODO', 'zo', 0, 7, 7, asInt: true, div: 7),
