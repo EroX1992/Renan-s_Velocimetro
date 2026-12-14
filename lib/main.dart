@@ -19,6 +19,7 @@ part 'seletor_cor.dart';
 // FONTES DE SEGMENTOS
 // Fonte 0: replica DigiHUD (celula 724 x 1025). Fonte 1: matriz de pontos 5x8.
 // ===========================================================================
+/// Desenho dos segmentos (poligonos) de cada digito da fonte de 7 segmentos.
 const Map<String, List<double>> _poly = {
   'a': [171, 40, 172, 45, 251, 132, 547, 132, 637, 52, 629, 39, 609, 22, 576, 8, 564, 6, 237, 6, 197, 19],
   'b': [649, 60, 556, 146, 528, 426, 525, 436, 583, 500, 645, 444, 651, 436, 680, 171, 683, 126, 680, 101, 671, 81, 661, 69],
@@ -66,6 +67,7 @@ Path _mkPath(List<double> v) {
   return p;
 }
 
+/// Cache dos caminhos (Path) dos segmentos, para nao recalcular a cada quadro.
 final Map<String, Path> _paths = {
   for (final e in _poly.entries) e.key: _mkPath(e.value),
 };
@@ -88,6 +90,7 @@ double segWidth(String s, double h, double dec, int font) {
   return w;
 }
 
+/// Widget que desenha um texto numerico em estilo display (7 segmentos, matriz de pontos etc.).
 class Seg extends StatelessWidget {
   const Seg(
     this.s, {
@@ -132,6 +135,7 @@ class Seg extends StatelessWidget {
   }
 }
 
+/// Pintor do display: desenha segmentos acesos/apagados, brilho (glow) e gradientes.
 class _SegPainter extends CustomPainter {
   _SegPainter(this.w);
   final Seg w;
@@ -238,6 +242,7 @@ class _SegPainter extends CustomPainter {
 // ===========================================================================
 // CONFIGURACOES (tudo salvo no aparelho como um unico texto JSON)
 // ===========================================================================
+/// Configuracoes do app: guarda tudo num mapa JSON por perfil (ate 5) em SharedPreferences.
 class Cfg extends ChangeNotifier {
   Map<String, dynamic> m = {};
   SharedPreferences? _p;
@@ -400,7 +405,20 @@ class Ctx {
   bool get rb => sch >= 2;
   bool get mi => c.gb('mi', false);
   int get font => c.gi('font', 0);
-  Color get base => c.gc(day ? 'cd' : 'cn', day ? const Color(0xFF1F2E16) : const Color(0xFF7CFF4F));
+  /// Ciclo de cor: so no esquema "Unica" e so no modo Noite, se ligado nas opcoes.
+  bool get cyc => sch == 0 && !day && c.gb('cyc', false);
+
+  /// Cor dos numeros. Com o ciclo ligado, o matiz gira junto com [ph] (0 a 1).
+  /// Tipos: 0 = Vivas, 1 = Neon (mais claras), 2 = Pastel (suaves e claras).
+  Color get base {
+    if (cyc) {
+      const sat = [1.0, 1.0, 0.75];
+      const lum = [0.5, 0.6, 0.82];
+      final t = c.gi('cyp', 0).clamp(0, 2);
+      return HSLColor.fromAHSL(1, (ph * 360) % 360, sat[t], lum[t]).toColor();
+    }
+    return c.gc(day ? 'cd' : 'cn', day ? const Color(0xFF1F2E16) : const Color(0xFF7CFF4F));
+  }
   /// Chave da cor deste modo (cada modo guarda as suas cores).
   String mk(String k) => '${k}_${day ? 'd' : 'n'}';
 
@@ -465,6 +483,7 @@ class Ctx {
 // ===========================================================================
 // GPS + ODOMETRO
 // ===========================================================================
+/// Rastreador: le o GPS e calcula velocidade, maxima, media, ODO, 5 TRIPs, altitude e sinal.
 class Tracker extends ChangeNotifier {
   SharedPreferences? _p;
   double speedKmh = 0, odoM = 0, maxKmh = 0, sumKmh = 0;
@@ -694,6 +713,7 @@ String corNome(Color c) {
   return (bd == 0 ? '' : 'Mais próxima: ') + _nomes[best];
 }
 
+/// Pintor dos icones de clima (sol, lua, nuvem, chuva, neve, raio, neblina).
 class _WxPainter extends CustomPainter {
   _WxPainter(this.code, this.day, this.color, this.bg);
   final int code;
@@ -872,6 +892,7 @@ Color battColor(int l) {
   return const Color(0xFFFF3B30);
 }
 
+/// Pintor do icone de bateria (com raio quando esta carregando).
 class _BattPainter extends CustomPainter {
   _BattPainter(this.level, this.color);
   final int level;
@@ -924,6 +945,7 @@ class _BattIcon extends StatelessWidget {
 // ===========================================================================
 // APP
 // ===========================================================================
+/// Ponto de entrada do app.
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
@@ -944,6 +966,7 @@ class VelocimetroApp extends StatelessWidget {
   }
 }
 
+/// Tela principal do HUD: 3 paginas (principal, dupla e velocidade em tela cheia).
 class HudPage extends StatefulWidget {
   const HudPage({super.key});
 
@@ -951,6 +974,7 @@ class HudPage extends StatefulWidget {
   State<HudPage> createState() => _HudPageState();
 }
 
+/// Estado da tela principal: timers (relogio, bateria, clima), sons, edicao de layout e configuracoes.
 class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
   final Tracker t = Tracker();
   final Cfg cfg = Cfg();
@@ -1185,10 +1209,14 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
   }
 
   void _syncAnim() {
-    final want = resumed && Ctx(cfg).sch == 3;
+    // A animacao roda no "RGB ao vivo" ou no ciclo de cor (esquema Unica).
+    final sc = Ctx(cfg);
+    final want = resumed && (sc.sch == 3 || (sc.sch == 0 && cfg.gb('cyc', false)));
     if (want && _anim == null) {
       _anim = Timer.periodic(const Duration(milliseconds: 50), (_) {
-        final sp = cfg.gd('rgbS', 0.15);
+        // O ciclo de cor gira bem mais devagar que o RGB ao vivo.
+        final cic = Ctx(cfg).sch == 0;
+        final sp = cic ? cfg.gd('cyS', 0.15) * 0.15 : cfg.gd('rgbS', 0.15);
         ph.value = (ph.value + sp * 0.05) % 1.0;
       });
     } else if (!want && _anim != null) {
@@ -2491,8 +2519,17 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
                 ] else if (x.rb) ...[
                   _seg('Direção', 'gdir', 0, const ['Vertical', 'Horizontal', 'Diagonal']),
                   if (x.sch == 3) _sl('Velocidade do RGB', 'rgbS', 0.05, 1, 0.15, div: 19),
-                ] else
+                ] else ...[
                   _col('Cor dos números', x.day ? 'cd' : 'cn', x.day ? const Color(0xFF1F2E16) : const Color(0xFF7CFF4F), per: false),
+                  // Ciclo de cor: so existe no modo Noite.
+                  if (!x.day) ...[
+                    _sw('Ciclo de cor', 'cyc', false, sub: 'A cor única muda suavemente (só no modo Noite)'),
+                    if (cfg.gb('cyc', false)) ...[
+                      _seg('Tipo de cores do ciclo', 'cyp', 0, const ['Vivas', 'Neon', 'Pastel']),
+                      _sl('Velocidade do ciclo', 'cyS', 0.05, 1, 0.15, div: 19),
+                    ],
+                  ],
+                ],
                 _h('BRILHO E DESTAQUE'),
                 _sl('Brilho neon da velocidade', 'glB', 0, 2, 1, div: 20),
                 _sl('Brilho neon dos números pequenos', 'glS', 0, 2, 1, div: 20),

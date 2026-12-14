@@ -23,6 +23,7 @@ const Map<String, List<int>> _paletas = {
   ],
 };
 
+/// Abre o seletor de cores completo e devolve a cor escolhida (ou null se cancelar).
 Future<Color?> pickColor(BuildContext context, Color init, String title) {
   return showDialog<Color>(
     context: context,
@@ -84,6 +85,7 @@ class _Touch extends StatelessWidget {
   }
 }
 
+/// Desenha a roda de matiz (H).
 class _WheelPainter extends CustomPainter {
   _WheelPainter(this.h, this.s, this.v);
   final double h, s, v;
@@ -115,6 +117,7 @@ class _WheelPainter extends CustomPainter {
   bool shouldRepaint(covariant _WheelPainter old) => true;
 }
 
+/// Desenha o quadrado de saturacao (S) e brilho (V).
 class _SvPainter extends CustomPainter {
   _SvPainter(this.h, this.s, this.v);
   final double h, s, v;
@@ -139,6 +142,7 @@ class _SvPainter extends CustomPainter {
   bool shouldRepaint(covariant _SvPainter old) => true;
 }
 
+/// Desenha o fundo degrade de um slider (H, S, V, R, G ou B).
 class _SliderPainter extends CustomPainter {
   _SliderPainter(this.t, this.colors);
   final double t;
@@ -179,6 +183,7 @@ class _GSlider extends StatelessWidget {
   }
 }
 
+/// Campo numerico ao lado de cada slider.
 class _NumField extends StatefulWidget {
   const _NumField({required this.value, required this.max, required this.dec, required this.onChanged});
   final double value;
@@ -243,6 +248,7 @@ class _NumFieldState extends State<_NumField> {
   }
 }
 
+/// Campo para digitar a cor em hexadecimal (#RRGGBB).
 class _HexField extends StatefulWidget {
   const _HexField({required this.color, required this.onChanged});
   final Color color;
@@ -310,6 +316,7 @@ class _HexFieldState extends State<_HexField> {
   }
 }
 
+/// Janela do seletor: roda, sliders, hex, Antes/Novo, desfazer, paletas e cores salvas.
 class _ColorDlg extends StatefulWidget {
   const _ColorDlg({required this.init, required this.title});
   final Color init;
