@@ -10,6 +10,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
@@ -554,17 +555,33 @@ class Tracker extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    final settings = AndroidSettings(
-      accuracy: LocationAccuracy.bestForNavigation,
-      distanceFilter: 0,
-      intervalDuration: const Duration(seconds: 1),
-      foregroundNotificationConfig: ForegroundNotificationConfig(
-        notificationTitle: "Renan KM's SpeedHUD",
-        notificationText: 'Contando a distância pelo GPS',
-        enableWakeLock: true,
-        setOngoing: true,
-      ),
-    );
+    // Cada sistema tem a sua configuração de GPS.
+    final LocationSettings settings;
+    if (Platform.isIOS) {
+      // iPhone: continua contando com a tela bloqueada ou com o app em segundo plano.
+      // Enquanto isso, o iOS mostra o aviso azul de localização no topo da tela.
+      settings = AppleSettings(
+        accuracy: LocationAccuracy.bestForNavigation,
+        activityType: ActivityType.automotiveNavigation,
+        distanceFilter: 0,
+        pauseLocationUpdatesAutomatically: false, // não deixa o iOS pausar o GPS sozinho
+        allowBackgroundLocationUpdates: true,
+        showBackgroundLocationIndicator: true,
+      );
+    } else {
+      // Android: igual a antes (notificação fixa mantém a contagem com a tela apagada).
+      settings = AndroidSettings(
+        accuracy: LocationAccuracy.bestForNavigation,
+        distanceFilter: 0,
+        intervalDuration: const Duration(seconds: 1),
+        foregroundNotificationConfig: ForegroundNotificationConfig(
+          notificationTitle: "Renan KM's SpeedHUD",
+          notificationText: 'Contando a distância pelo GPS',
+          enableWakeLock: true,
+          setOngoing: true,
+        ),
+      );
+    }
     _sub = Geolocator.getPositionStream(locationSettings: settings).listen(
       _onPos,
       onError: (Object e) {
@@ -1093,9 +1110,9 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
 
   Future<void> _play(String k) async {
     try {
-      final path = cfg.m['snd_$k'];
+      final path = await _caminhoSom(k);
       await _ap.stop();
-      if (path is String && File(path).existsSync()) {
+      if (path != null && File(path).existsSync()) {
         await _ap.play(DeviceFileSource(path));
         return;
       }
@@ -1158,12 +1175,39 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
     }
   }
 
+  // Devolve o caminho do som escolhido para o alerta k (ou null se for o som padrão).
+  // No iPhone guardamos só "ios:nome" porque a pasta do app muda quando ele é reinstalado.
+  Future<String?> _caminhoSom(String k) async {
+    final v = cfg.m['snd_$k'];
+    if (v is! String) return null;
+    if (v.startsWith('ios:')) {
+      final dir = await getApplicationDocumentsDirectory();
+      return '${dir.path}/sons/${v.substring(4)}';
+    }
+    return v; // Android: caminho completo, como sempre foi
+  }
+
   Future<void> _pick(String k) async {
     try {
-      final r = await FilePicker.platform.pickFiles(type: FileType.audio);
+      // No iPhone, o tipo "audio" abre só a biblioteca do Apple Music;
+      // com extensões abre o app Arquivos, onde ficam os sons baixados.
+      final r = Platform.isIOS
+          ? await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: ['mp3', 'm4a', 'wav', 'aac', 'caf'])
+          : await FilePicker.platform.pickFiles(type: FileType.audio);
       final path = r?.files.single.path;
       if (path != null) {
-        cfg.s('snd_$k', path);
+        if (Platform.isIOS) {
+          // O iOS entrega uma cópia temporária que pode ser apagada:
+          // copiamos para a pasta Documentos/sons do app.
+          final dir = await getApplicationDocumentsDirectory();
+          final pasta = Directory('${dir.path}/sons');
+          await pasta.create(recursive: true);
+          final nome = '${k}_${path.split('/').last}';
+          await File(path).copy('${pasta.path}/$nome');
+          cfg.s('snd_$k', 'ios:$nome');
+        } else {
+          cfg.s('snd_$k', path);
+        }
         _play(k);
       }
     } catch (_) {}
@@ -1174,7 +1218,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
     final has = path is String;
     return ListTile(
       title: Text(title),
-      subtitle: Text(has ? path.split('/').last : 'Som padrão do app'),
+      subtitle: Text(has ? path.split('/').last.replaceFirst('ios:', '') : 'Som padrão do app'),
       onTap: () => _pick(k),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
