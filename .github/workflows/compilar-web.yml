@@ -7,6 +7,12 @@ on:
   push:
     branches: [ web, main, master ]
 
+# Permissoes para publicar no GitHub Pages
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
 jobs:
   web:
     runs-on: ubuntu-latest
@@ -91,7 +97,7 @@ jobs:
       - name: Compilar a versao web
         run: |
           set -o pipefail
-          flutter build web --release --base-href / 2>&1 | tee build.log
+          flutter build web --release --base-href /Renan-s_Velocimetro/ 2>&1 | tee build.log
 
       - name: Mostrar os erros da compilacao
         if: failure()
@@ -104,3 +110,22 @@ jobs:
         with:
           name: speedhud-web
           path: build/web
+
+      # Publica o site so a partir da main (o GitHub Pages so aceita a branch principal)
+      - name: Preparar o site para o GitHub Pages
+        if: github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/web
+
+  publicar:
+    if: github.ref == 'refs/heads/main'
+    needs: web
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Publicar no GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@v4
