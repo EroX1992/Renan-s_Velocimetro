@@ -1,0 +1,106 @@
+name: Compilar Web
+
+# Gera a versao para navegador (Safari/Chrome) com PWA ("Adicionar a Tela de Inicio").
+# Os workflows do APK e do iOS nao sao alterados.
+on:
+  workflow_dispatch:
+  push:
+    branches: [ web, main, master ]
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Guardar o codigo do app
+        run: |
+          mkdir -p /tmp/src
+          cp -r lib /tmp/src/lib
+          cp pubspec.yaml /tmp/src/pubspec.yaml
+
+      - name: Gerar a pasta web
+        run: flutter create --platforms=web --org com.renan --project-name velocimetro .
+
+      - name: Restaurar o codigo do app
+        run: |
+          rm -rf lib
+          cp -r /tmp/src/lib lib
+          cp /tmp/src/pubspec.yaml pubspec.yaml
+
+      - name: Nome, cores e icones do PWA
+        run: |
+          python3 -m pip install --quiet --break-system-packages pillow
+          python3 - <<'PYEOF'
+          import json, math
+          from PIL import Image, ImageDraw, ImageFilter
+          NOME="Renan KM's SpeedHUD"
+          # manifest.json: nome, tela cheia (standalone), fundo preto, qualquer orientacao
+          m=json.load(open('web/manifest.json',encoding='utf-8'))
+          m.update({'name':NOME,'short_name':'SpeedHUD','background_color':'#000000','theme_color':'#000000',
+                    'display':'standalone','orientation':'any','description':'Velocimetro GPS estilo HUD'})
+          json.dump(m,open('web/manifest.json','w',encoding='utf-8'),ensure_ascii=False,indent=2)
+          # index.html: titulo e nome na tela inicial do iPhone
+          h=open('web/index.html',encoding='utf-8').read()
+          h=h.replace('<title>velocimetro</title>','<title>%s</title>'%NOME)
+          h=h.replace('content="velocimetro"','content="SpeedHUD"')
+          h=h.replace('<head>','<head>\n  <meta name="theme-color" content="#000000">',1)
+          open('web/index.html','w',encoding='utf-8').write(h)
+          # Icone "120" neon (mesmo do Android/iOS), quadrado e sem transparencia
+          POLY={'a':[171,40,172,45,251,132,547,132,637,52,629,39,609,22,576,8,564,6,237,6,197,19],'b':[649,60,556,146,528,426,525,436,583,500,645,444,651,436,680,171,683,126,680,101,671,81,661,69],'c':[582,524,573,529,512,586,485,850,481,872,481,882,563,971,590,945,601,919,635,583],'d':[82,971,89,983,108,1000,128,1010,150,1016,484,1016,508,1010,524,1003,548,983,548,979,468,891,172,891],'e':[137,524,71,582,68,587,38,861,36,898,38,918,45,937,52,948,69,962,162,879,164,872,193,585],'f':[157,54,142,64,130,77,118,104,84,431,85,442,138,500,207,437,231,200,239,144],'g':[150,512,206,575,499,576,568,510,514,451,219,450]}
+          DIG={'0':'abcdef','1':'bc','2':'abdeg'}
+          S=1024
+          def mix(a,b,t): return tuple(int(a[i]+(b[i]-a[i])*t) for i in range(3))
+          img=Image.new('RGBA',(S,S),(0,0,0,255)); d=ImageDraw.Draw(img)
+          for y in range(S): d.line([(0,y),(S,y)],fill=mix((16,26,16),(0,0,0),y/S)+(255,))
+          arc=Image.new('RGBA',(S,S),(0,0,0,0)); da=ImageDraw.Draw(arc)
+          cx,cy,R,N=512,548,372,260
+          for i in range(N+1):
+              t=i/N; a=math.radians(135+270*t); x=cx+R*math.cos(a); y=cy+R*math.sin(a)
+              col=mix((255,43,214),(0,229,255),min(1,t/0.7))+(255,) if t<=0.7 else (60,74,60,255)
+              da.ellipse((x-17,y-17,x+17,y+17),fill=col)
+          glow=arc.filter(ImageFilter.GaussianBlur(14)); img.alpha_composite(glow); img.alpha_composite(arc)
+          k=0.27; w=724*k; hh=1025*k; x0=(S-w*3)/2; y0=cy-hh/2+10
+          ghost=Image.new('RGBA',(S,S),(0,0,0,0)); lit=Image.new('RGBA',(S,S),(0,0,0,0))
+          dg=ImageDraw.Draw(ghost); dl=ImageDraw.Draw(lit)
+          for n,ch in enumerate('120'):
+              for key,p in POLY.items():
+                  pts=[(x0+n*w+p[i]*k,y0+p[i+1]*k) for i in range(0,len(p),2)]
+                  dg.polygon(pts,fill=(124,255,79,26))
+                  if key in DIG[ch]: dl.polygon(pts,fill=(124,255,79,255))
+          img.alpha_composite(ghost)
+          g=lit.filter(ImageFilter.GaussianBlur(22)); img.alpha_composite(g); img.alpha_composite(g); img.alpha_composite(lit)
+          big=img.convert('RGB')
+          for f,sz in [('web/icons/Icon-192.png',192),('web/icons/Icon-512.png',512),
+                       ('web/icons/Icon-maskable-192.png',192),('web/icons/Icon-maskable-512.png',512),('web/favicon.png',32)]:
+              big.resize((sz,sz),Image.LANCZOS).save(f)
+          print('manifest, index e icones prontos')
+          PYEOF
+
+      - name: Baixar dependencias
+        run: flutter pub get
+
+      - name: Verificar o codigo (mostra os erros de forma curta)
+        run: flutter analyze lib --no-fatal-infos --no-fatal-warnings
+
+      - name: Compilar a versao web
+        run: |
+          set -o pipefail
+          flutter build web --release --base-href / 2>&1 | tee build.log
+
+      - name: Mostrar os erros da compilacao
+        if: failure()
+        run: |
+          echo "=== LINHAS COM ERRO ==="
+          grep -n -i -B2 -A8 "error\|Could not\|FAILED\|Exception" build.log | head -150 || true
+
+      - name: Guardar o site
+        uses: actions/upload-artifact@v4
+        with:
+          name: speedhud-web
+          path: build/web

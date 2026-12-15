@@ -7,12 +7,18 @@ import 'dart:typed_data';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:battery_plus/battery_plus.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
+
+// Verdadeiro só no app nativo do iPhone. No navegador (web) a classe Platform
+// não existe, por isso testamos kIsWeb antes.
+bool get ehIOS => !kIsWeb && Platform.isIOS;
 
 part 'seletor_cor.dart';
 
@@ -557,7 +563,10 @@ class Tracker extends ChangeNotifier {
     }
     // Cada sistema tem a sua configuração de GPS.
     final LocationSettings settings;
-    if (Platform.isIOS) {
+    if (kIsWeb) {
+      // Navegador (Safari/Chrome): GPS só enquanto a página está aberta e visível.
+      settings = const LocationSettings(accuracy: LocationAccuracy.bestForNavigation, distanceFilter: 0);
+    } else if (ehIOS) {
       // iPhone: continua contando com a tela bloqueada ou com o app em segundo plano.
       // Enquanto isso, o iOS mostra o aviso azul de localização no topo da tela.
       settings = AppleSettings(
@@ -604,7 +613,16 @@ class Tracker extends ChangeNotifier {
     status = '';
     lat = p.latitude;
     lon = p.longitude;
-    final v = p.speed.isNaN ? 0.0 : p.speed * 3.6;
+    var v = p.speed.isNaN ? 0.0 : p.speed * 3.6;
+    // Alguns navegadores não informam a velocidade (vem 0 ou inválida):
+    // nesse caso calculamos pela distância entre as duas últimas leituras.
+    final ant = _last;
+    if (kIsWeb && v <= 0 && ant != null) {
+      final dt = p.timestamp.difference(ant.timestamp).inMilliseconds / 1000.0;
+      if (dt > 0 && dt < 10) {
+        v = Geolocator.distanceBetween(ant.latitude, ant.longitude, p.latitude, p.longitude) / dt * 3.6;
+      }
+    }
     speedKmh = v < 2.0 ? 0.0 : v;
     if (!p.heading.isNaN && p.heading >= 0 && speedKmh > 2) heading = p.heading;
     altM = p.altitude;
@@ -1179,7 +1197,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
   // No iPhone guardamos só "ios:nome" porque a pasta do app muda quando ele é reinstalado.
   Future<String?> _caminhoSom(String k) async {
     final v = cfg.m['snd_$k'];
-    if (v is! String) return null;
+    if (kIsWeb || v is! String) return null;
     if (v.startsWith('ios:')) {
       final dir = await getApplicationDocumentsDirectory();
       return '${dir.path}/sons/${v.substring(4)}';
@@ -1188,15 +1206,17 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
   }
 
   Future<void> _pick(String k) async {
+    // No navegador não dá para guardar o arquivo de som: ficam os sons padrão.
+    if (kIsWeb) return;
     try {
       // No iPhone, o tipo "audio" abre só a biblioteca do Apple Music;
       // com extensões abre o app Arquivos, onde ficam os sons baixados.
-      final r = Platform.isIOS
+      final r = ehIOS
           ? await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: ['mp3', 'm4a', 'wav', 'aac', 'caf'])
           : await FilePicker.platform.pickFiles(type: FileType.audio);
       final path = r?.files.single.path;
       if (path != null) {
-        if (Platform.isIOS) {
+        if (ehIOS) {
           // O iOS entrega uma cópia temporária que pode ser apagada:
           // copiamos para a pasta Documentos/sons do app.
           final dir = await getApplicationDocumentsDirectory();
@@ -1218,7 +1238,11 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
     final has = path is String;
     return ListTile(
       title: Text(title),
-      subtitle: Text(has ? path.split('/').last.replaceFirst('ios:', '') : 'Som padrão do app'),
+      subtitle: Text(kIsWeb
+          ? 'Som padrão (no navegador não dá para escolher)'
+          : has
+              ? path.split('/').last.replaceFirst('ios:', '')
+              : 'Som padrão do app'),
       onTap: () => _pick(k),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
@@ -2075,12 +2099,20 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
     if (last != null && n.difference(last).inMinutes < 15) return;
     _lastW = n;
     try {
-      final cl = HttpClient()..connectionTimeout = const Duration(seconds: 8);
-      final rq = await cl.getUrl(Uri.parse(
-          'https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=temperature_2m,weather_code,is_day&daily=sunrise,sunset&timezone=auto'));
-      final rs = await rq.close();
-      final body = await rs.transform(utf8.decoder).join();
-      cl.close();
+      final uri = Uri.parse(
+          'https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=temperature_2m,weather_code,is_day&daily=sunrise,sunset&timezone=auto');
+      final String body;
+      if (kIsWeb) {
+        // Navegador: HttpClient (dart:io) não existe, usamos o pacote http.
+        body = (await http.get(uri).timeout(const Duration(seconds: 8))).body;
+      } else {
+        // Android e iPhone: igual a antes.
+        final cl = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+        final rq = await cl.getUrl(uri);
+        final rs = await rq.close();
+        body = await rs.transform(utf8.decoder).join();
+        cl.close();
+      }
       final j = jsonDecode(body) as Map;
       final cur = j['current'] as Map;
       final off = (j['utc_offset_seconds'] as num?)?.toInt() ?? 0;
