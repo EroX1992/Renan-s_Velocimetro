@@ -16,11 +16,11 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+part 'seletor_cor.dart';
+
 // Verdadeiro só no app nativo do iPhone. No navegador (web) a classe Platform
 // não existe, por isso testamos kIsWeb antes.
 bool get ehIOS => !kIsWeb && Platform.isIOS;
-
-part 'seletor_cor.dart';
 
 // ===========================================================================
 // FONTES DE SEGMENTOS
