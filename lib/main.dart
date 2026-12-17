@@ -5,11 +5,14 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:audioplayers/audioplayers.dart';
+import 'package:android_intent_plus/android_intent.dart';
+import 'package:android_intent_plus/flag.dart';
 import 'package:battery_plus/battery_plus.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
@@ -17,6 +20,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 part 'seletor_cor.dart';
+part 'janela_flutuante.dart';
 
 // Verdadeiro só no app nativo do iPhone. No navegador (web) a classe Platform
 // não existe, por isso testamos kIsWeb antes.
@@ -1058,6 +1062,8 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
   final ValueNotifier<double> ph = ValueNotifier<double>(0.0);
   Timer? _anim;
   bool resumed = true;
+  Timer? _owTimer; // envia os dados para a janela flutuante
+  StreamSubscription<dynamic>? _owSub; // recebe os comandos da janela
 
   @override
   void initState() {
@@ -1084,6 +1090,84 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
       });
     } catch (_) {}
     _wxTimer = Timer.periodic(const Duration(seconds: 30), (_) => _weather());
+    if (janelaDisponivel) {
+      // Comandos vindos da janela flutuante: voltar ao app, fechar, guardar tamanho.
+      _owSub = FlutterOverlayWindow.overlayListener.listen(_msgJanela);
+      JanelaCtl.on.addListener(_owLigaDesliga);
+    }
+  }
+
+  // ---- janela flutuante (Android) --------------------------------------------
+  void _msgJanela(dynamic e) {
+    if (e is! Map) return;
+    switch (e['cmd']) {
+      case 'abrir':
+        JanelaCtl.trazerApp();
+        JanelaCtl.fechar();
+        break;
+      case 'fechou':
+        JanelaCtl.on.value = false;
+        break;
+      case 'tam':
+        if (e['w'] is num) cfg.s('owW', (e['w'] as num).round());
+        break;
+    }
+  }
+
+  /// Liga o envio de dados quando a janela abre e desliga quando ela fecha.
+  void _owLigaDesliga() {
+    _owTimer?.cancel();
+    _owTimer = null;
+    if (JanelaCtl.on.value) {
+      _owTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
+        try {
+          FlutterOverlayWindow.shareData(_dadosJanela());
+        } catch (_) {}
+      });
+    }
+    _syncAnim();
+  }
+
+  /// Numeros prontos que a janela flutuante vai desenhar.
+  Map<String, dynamic> _dadosJanela() {
+    final agora = DateTime.now();
+    final x = Ctx(cfg, ph.value, agora, sunDay());
+    final miles = x.mi;
+    final ti = x.c.gi('tsel', 0).clamp(0, 4);
+    return {
+      'v': spdOf(x).round().toString().padLeft(3, ' '),
+      'u': miles ? 'mph' : 'km/h',
+      'c': x.lc.value,
+      'f': x.font,
+      'op': cfg.gd('owO', 0.75),
+      'w': cfg.gd('owW', 200.0),
+      'st': cfg.gb('owt', true),
+      'tl': 'TRIP ${_tn[ti]}',
+      'tr': fmtTrip(_dst(t.trips[ti], miles), x.c.gi('zt', 0)),
+      'so': cfg.gb('owo', false),
+      'od': odoTxt(x, miles),
+      'sh': cfg.gb('owh', true),
+      'h': '${agora.hour.toString().padLeft(2, '0')}:${agora.minute.toString().padLeft(2, '0')}',
+      'sb': cfg.gb('owb', false),
+      'b': batt,
+      'ch': charging,
+      'sg': cfg.gb('owg', true),
+      'g': t.sig,
+    };
+  }
+
+  /// Liga ou desliga a janela (botao nas configuracoes).
+  Future<void> _janelaAlternar(BuildContext context) async {
+    if (JanelaCtl.on.value) {
+      await JanelaCtl.fechar();
+      return;
+    }
+    final ok = await JanelaCtl.abrir(cfg);
+    if (!ok && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Libere "Exibir sobre outros apps" para o SpeedHUD e ligue a janela de novo.'),
+      ));
+    }
   }
 
   // ---- sons: alerta de velocidade e marcos de distancia ---------------------
@@ -1279,7 +1363,8 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
   void _syncAnim() {
     // A animacao roda no "RGB ao vivo" ou no ciclo de cor (esquema Unica).
     final sc = Ctx(cfg);
-    final want = resumed && (sc.sch == 3 || (sc.sch == 0 && cfg.gb('cyc', false)));
+    // Com a janela flutuante aberta o app fica em segundo plano, mas a animacao continua.
+    final want = (resumed || JanelaCtl.on.value) && (sc.sch == 3 || (sc.sch == 0 && cfg.gb('cyc', false)));
     if (want && _anim == null) {
       _anim = Timer.periodic(const Duration(milliseconds: 50), (_) {
         // O ciclo de cor gira bem mais devagar que o RGB ao vivo.
@@ -1306,6 +1391,9 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
     _batTimer?.cancel();
     _batSub?.cancel();
     _wxTimer?.cancel();
+    _owTimer?.cancel();
+    _owSub?.cancel();
+    JanelaCtl.on.removeListener(_owLigaDesliga);
     WidgetsBinding.instance.removeObserver(this);
     try {
       WakelockPlus.disable();
@@ -2642,6 +2730,25 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
                 _sw('Som a cada distância (2)', 'm2on', false, sub: 'Se coincidir com o som 1, toca só este'),
                 _numTile('Distância do som 2', 'x2', 1000, x.mi ? 'mi' : 'km'),
                 _sndRow('m2', 'Som 2'),
+                if (janelaDisponivel) ...[
+                  _h('JANELA FLUTUANTE'),
+                  ValueListenableBuilder<bool>(
+                    valueListenable: JanelaCtl.on,
+                    builder: (c, ligada, _) => SwitchListTile(
+                      title: const Text('Janela flutuante'),
+                      subtitle: const Text('Mostra a velocidade por cima de outros apps, como o GPS do Uber. Use o □ da janela para voltar ao app e o X para fechar.'),
+                      value: ligada,
+                      onChanged: (_) => _janelaAlternar(context),
+                    ),
+                  ),
+                  _sw('Mostrar o TRIP escolhido', 'owt', true),
+                  _sw('Mostrar o ODO', 'owo', false),
+                  _sw('Mostrar a hora', 'owh', true),
+                  _sw('Mostrar a bateria', 'owb', false),
+                  _sw('Mostrar o ícone de GPS', 'owg', true),
+                  _sl('Transparência do fundo', 'owO', 0.2, 1, 0.75, div: 16),
+                  _sl('Tamanho da janela (dp)', 'owW', 130, 400, 200, asInt: true, div: 27),
+                ],
                 _h('TRAVA DE TOQUE'),
                 _sw('Trava por velocidade', 'lockOn', false, sub: 'Bloqueia a tela acima da velocidade escolhida'),
                 _sl('Travar acima de (${x.mi ? 'mph' : 'km/h'})', 'lockV', 5, 200, 20, asInt: true, div: 39),
