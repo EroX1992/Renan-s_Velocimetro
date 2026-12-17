@@ -77,6 +77,9 @@ class JanelaCtl {
         action: 'android.intent.action.MAIN',
         category: 'android.intent.category.LAUNCHER',
         package: 'com.renan.velocimetro',
+        // Nome exato da tela principal: sem ele o Android nao sabe qual app abrir
+        // e mostra a lista "Concluir acao usando".
+        componentName: 'com.renan.velocimetro.MainActivity',
         flags: <int>[Flag.FLAG_ACTIVITY_NEW_TASK, Flag.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED],
       ).launch();
     } catch (_) {}
