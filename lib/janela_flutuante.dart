@@ -102,6 +102,7 @@ class _JanelaUIState extends State<_JanelaUI> {
   int _ext = -1; // linhas extras atuais (para reajustar a altura)
   int _ultResize = 0;
   bool _primeira = true;
+  bool _abrindo = false;
 
   @override
   void initState() {
@@ -137,6 +138,18 @@ class _JanelaUIState extends State<_JanelaUI> {
     } catch (_) {}
   }
 
+  /// Abre o app completo (pinca no maximo). Avisa o app principal e tambem tenta abrir daqui.
+  Future<void> _abrirApp() async {
+    try {
+      FlutterOverlayWindow.shareData({'cmd': 'abrir'});
+    } catch (_) {}
+    await JanelaCtl.trazerApp();
+    await Future<void>.delayed(const Duration(milliseconds: 900));
+    try {
+      await FlutterOverlayWindow.closeOverlay();
+    } catch (_) {}
+  }
+
   @override
   Widget build(BuildContext context) {
     final cor = Color((d['c'] is int) ? d['c'] as int : 0xFF7CFF4F);
@@ -150,19 +163,8 @@ class _JanelaUIState extends State<_JanelaUI> {
             : g == 1
                 ? const Color(0xFFFF9800)
                 : cor.withOpacity(0.25);
-    // Perto do topo da tela: a janela mostra um aviso (soltar = voltar ao app).
-    final topo = d['zt'] == true;
     final rodape = d['sh'] == true || d['sb'] == true || d['sg'] == true;
     final lbl = TextStyle(color: cor, fontSize: 11, fontWeight: FontWeight.w600);
-
-    final aviso = Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(Icons.open_in_new, size: 34, color: cor),
-        const SizedBox(height: 4),
-        Text('Soltar para\nabrir o app', textAlign: TextAlign.center, style: TextStyle(color: cor, fontSize: 14, fontWeight: FontWeight.w700)),
-      ],
-    );
 
     final conteudo = Column(
       mainAxisSize: MainAxisSize.min,
@@ -216,7 +218,14 @@ class _JanelaUIState extends State<_JanelaUI> {
           final agora = DateTime.now().millisecondsSinceEpoch;
           if (agora - _ultResize < 80) return;
           _ultResize = agora;
-          larg = (_base * s.scale).clamp(130.0, 400.0).toDouble();
+          final pedido = _base * s.scale;
+          // Abriu a pinca alem do tamanho maximo: volta para o app completo.
+          if (pedido >= 400 && !_abrindo) {
+            _abrindo = true;
+            _abrirApp();
+            return;
+          }
+          larg = pedido.clamp(130.0, 400.0).toDouble();
           _aplicarTamanho(false);
           setState(() {});
         },
@@ -225,13 +234,13 @@ class _JanelaUIState extends State<_JanelaUI> {
           decoration: BoxDecoration(
             color: Colors.black.withOpacity(op.clamp(0.2, 1.0)),
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: topo ? Colors.white : cor.withOpacity(0.35), width: topo ? 3 : 1),
+            border: Border.all(color: cor.withOpacity(0.35)),
           ),
           child: Stack(
             children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
-                child: Center(child: FittedBox(fit: BoxFit.contain, child: topo ? aviso : conteudo)),
+                child: Center(child: FittedBox(fit: BoxFit.contain, child: conteudo)),
               ),
             ],
           ),

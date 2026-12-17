@@ -717,8 +717,9 @@ String fmtOdo(double v, int dec, int zo) {
 String fmtTrip(double v, int zt, [int dec = 2]) {
   final s = v.toStringAsFixed(dec).split('.');
   var i = s[0];
-  if (i.length > 5) i = i.substring(i.length - 5);
-  final z = math.min(zt, math.max(0, 5 - i.length));
+  // Aceita ate 9 algarismos (antes zerava em 100 mil). Abaixo de 5 mantem a largura fixa.
+  if (i.length > 9) i = i.substring(i.length - 9);
+  final z = math.min(zt, math.max(0, 9 - i.length));
   i = ('0' * z + i).padLeft(5, ' ');
   return dec > 0 ? '$i,${s[1]}' : i;
 }
@@ -1063,10 +1064,8 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
   Timer? _anim;
   bool resumed = true;
   Timer? _owTimer; // envia os dados para a janela flutuante
-  Timer? _owPosTimer; // vigia a posicao da janela (soltar no topo = voltar ao app)
-  double _owSw = 0, _owSh = 0, _owLx = -1, _owLy = -1, _owUnid = 1;
-  int _owParado = 0, _owWAplic = 0;
-  bool _owTopo = false;
+  Timer? _owPosTimer; // vigia se a janela ainda existe e aplica o tamanho das configuracoes
+  int _owWAplic = 0;
   StreamSubscription<dynamic>? _owSub; // recebe os comandos da janela
 
   @override
@@ -1105,6 +1104,11 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
   void _msgJanela(dynamic e) {
     if (e is! Map) return;
     switch (e['cmd']) {
+      case 'abrir':
+        // Pinca no tamanho maximo: abre o app completo e fecha a janela.
+        JanelaCtl.trazerApp();
+        JanelaCtl.fechar();
+        break;
       case 'fechou':
         JanelaCtl.aberta.value = false;
         break;
@@ -1120,7 +1124,6 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
     _owTimer = null;
     _owPosTimer?.cancel();
     _owPosTimer = null;
-    _owTopo = false;
     if (JanelaCtl.aberta.value) {
       _owWAplic = cfg.gd('owW', 200.0).round();
       _owPosTimer = Timer.periodic(const Duration(milliseconds: 250), (_) => _owVigia());
@@ -1133,8 +1136,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
     _syncAnim();
   }
 
-  /// Vigia a janela: se ela foi fechada (arrastada ate o X) desliga o envio; se foi
-  /// solta parada no topo, no centro da tela, traz o app para a frente e fecha a janela.
+  /// Vigia a janela: se ela foi fechada (arrastada ate o X) desliga o envio.
   Future<void> _owVigia() async {
     try {
       if (!await FlutterOverlayWindow.isActive()) {
@@ -1147,37 +1149,6 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
         _owWAplic = w;
         final ex = janelaExtras(cfg.gb('owt', true), cfg.gb('owo', false), cfg.gb('owh', true) || cfg.gb('owb', false) || cfg.gb('owg', true));
         await FlutterOverlayWindow.resizeOverlay(w, janelaAltura(w.toDouble(), ex), true);
-      }
-      // Le o tamanho da tela a cada vez: muda quando o celular gira (horizontal/vertical).
-      final s = await FlutterOverlayWindow.getScreenSize();
-      _owSw = s.x;
-      _owSh = s.y;
-      if (_owUnid <= 0 || _owUnid == 1) {
-        // Unidade da tela do plugin (pixels ou dp) em relacao ao dp logico.
-        final v = WidgetsBinding.instance.platformDispatcher.views.first;
-        final larguraDp = math.min(v.physicalSize.width, v.physicalSize.height) / v.devicePixelRatio;
-        final menor = math.min(_owSw, _owSh);
-        _owUnid = larguraDp > 0 ? menor / larguraDp : 1;
-      }
-      if (_owSw <= 0 || _owSh <= 0) return;
-      final p = await FlutterOverlayWindow.getOverlayPosition();
-      final parado = (p.x - _owLx).abs() + (p.y - _owLy).abs() < 3;
-      _owLx = p.x;
-      _owLy = p.y;
-      _owParado = parado ? _owParado + 1 : 0;
-      final larg = cfg.gd('owW', 200.0) * _owUnid;
-      final centro = p.x + larg / 2;
-      final noTopo = p.y <= _owSh * 0.07 && (centro - _owSw / 2).abs() <= _owSw * 0.22;
-      if (noTopo != _owTopo) {
-        _owTopo = noTopo;
-        try {
-          FlutterOverlayWindow.shareData(_dadosJanela());
-        } catch (_) {}
-      }
-      if (noTopo && _owParado >= 2) {
-        _owTopo = false;
-        await JanelaCtl.trazerApp();
-        await JanelaCtl.fechar();
       }
     } catch (_) {}
   }
@@ -1207,7 +1178,6 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
       'ch': charging,
       'sg': cfg.gb('owg', true),
       'g': t.sig,
-      'zt': _owTopo,
     };
   }
 
@@ -2680,7 +2650,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
                     builder: (c, ligada, _) => SwitchListTile(
                       secondary: const Icon(Icons.picture_in_picture_alt_outlined),
                       title: const Text('Janela flutuante'),
-                      subtitle: const Text('Velocidade por cima de outros apps, como o GPS. Arraste até o X embaixo para fechar ou até o topo para voltar ao app.'),
+                      subtitle: const Text('Velocidade por cima de outros apps, como o GPS. Arraste até o X embaixo para fechar. Abra a pinça até o máximo para voltar ao app.'),
                       value: ligada,
                       onChanged: (_) => _janelaAlternar(context),
                     ),
@@ -2695,7 +2665,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
                     _sl('Tamanho da janela (dp)', 'owW', 130, 400, 200, asInt: true, div: 27),
                     const Padding(
                       padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
-                      child: Text('Dica: na própria janela, o gesto de pinça também muda o tamanho.', style: TextStyle(color: Colors.white54, fontSize: 12)),
+                      child: Text('Dica: na própria janela, a pinça muda o tamanho; no tamanho máximo ela abre o app.', style: TextStyle(color: Colors.white54, fontSize: 12)),
                     ),
                   ]),
                 ],
@@ -2816,7 +2786,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
                   _seg('Casas decimais do ODO e do TRIP', 'odoDec', 2, const ['0', '1', '2']),
                   _sl('Tamanho das casas decimais', 'decS', 0.4, 1, 0.7, div: 12),
                   _sl('Zeros à esquerda do ODO', 'zo', 0, 7, 7, asInt: true, div: 7),
-                  _sl('Zeros à esquerda do TRIP', 'zt', 0, 4, 0, asInt: true, div: 4),
+                  _sl('Zeros à esquerda do TRIP', 'zt', 0, 8, 0, asInt: true, div: 8),
                   if (x.sch == 0) ...[
                     _h('CORES INDIVIDUAIS (TELA 1)'),
                     _col('ODO', 'ci_o', x.base, clearable: true),
