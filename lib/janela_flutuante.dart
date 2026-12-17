@@ -48,6 +48,8 @@ class JanelaCtl {
       final ex = janelaExtras(cfg.gb('owt', true), cfg.gb('owo', false), cfg.gb('owh', true) || cfg.gb('owb', false) || cfg.gb('owg', true));
       await FlutterOverlayWindow.showOverlay(
         enableDrag: true,
+        // Ao arrastar aparece um X circulado embaixo; soltar a janela nele fecha.
+        dismissConfig: const OverlayDismissConfig(),
         overlayTitle: 'SpeedHUD',
         overlayContent: 'Janela flutuante ativa',
         width: w.round(),
@@ -127,42 +129,10 @@ class _JanelaUIState extends State<_JanelaUI> {
   Future<void> _aplicarTamanho(bool salvar) async {
     try {
       await FlutterOverlayWindow.resizeOverlay(larg.round(), janelaAltura(larg, _ext < 0 ? 0 : _ext), true);
-      if (salvar) await FlutterOverlayWindow.shareData({'cmd': 'tam', 'w': larg});
+      // Sem 'await': so avisa o app para guardar o tamanho, sem travar nada.
+      if (salvar) FlutterOverlayWindow.shareData({'cmd': 'tam', 'w': larg});
     } catch (_) {}
   }
-
-  void _mudar(double delta) {
-    larg = (larg + delta).clamp(130.0, 400.0).toDouble();
-    _aplicarTamanho(true);
-    setState(() {});
-  }
-
-  Future<void> _fechar() async {
-    try {
-      await FlutterOverlayWindow.shareData({'cmd': 'fechou'});
-      await FlutterOverlayWindow.closeOverlay();
-    } catch (_) {}
-  }
-
-  Future<void> _voltar() async {
-    try {
-      await FlutterOverlayWindow.shareData({'cmd': 'abrir'});
-    } catch (_) {}
-  }
-
-  Widget _btn(IconData i, VoidCallback f) => GestureDetector(
-        onTap: f,
-        behavior: HitTestBehavior.opaque,
-        child: Padding(
-          padding: const EdgeInsets.all(3),
-          child: Container(
-            width: 22,
-            height: 22,
-            decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(6)),
-            child: Icon(i, size: 15, color: Colors.white),
-          ),
-        ),
-      );
 
   @override
   Widget build(BuildContext context) {
@@ -177,8 +147,19 @@ class _JanelaUIState extends State<_JanelaUI> {
             : g == 1
                 ? const Color(0xFFFF9800)
                 : cor.withOpacity(0.25);
+    // Perto do topo da tela: a janela mostra um aviso (soltar = voltar ao app).
+    final topo = d['zt'] == true;
     final rodape = d['sh'] == true || d['sb'] == true || d['sg'] == true;
     final lbl = TextStyle(color: cor, fontSize: 11, fontWeight: FontWeight.w600);
+
+    final aviso = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(Icons.open_in_new, size: 34, color: cor),
+        const SizedBox(height: 4),
+        Text('Soltar para\nabrir o app', textAlign: TextAlign.center, style: TextStyle(color: cor, fontSize: 14, fontWeight: FontWeight.w700)),
+      ],
+    );
 
     final conteudo = Column(
       mainAxisSize: MainAxisSize.min,
@@ -241,18 +222,14 @@ class _JanelaUIState extends State<_JanelaUI> {
           decoration: BoxDecoration(
             color: Colors.black.withOpacity(op.clamp(0.2, 1.0)),
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: cor.withOpacity(0.35)),
+            border: Border.all(color: topo ? Colors.white : cor.withOpacity(0.35), width: topo ? 3 : 1),
           ),
           child: Stack(
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(8, 26, 8, 6),
-                child: Center(child: FittedBox(fit: BoxFit.contain, child: conteudo)),
+                padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+                child: Center(child: FittedBox(fit: BoxFit.contain, child: topo ? aviso : conteudo)),
               ),
-              // Canto superior esquerdo: diminuir e aumentar a janela.
-              Positioned(top: 0, left: 0, child: Row(children: [_btn(Icons.remove, () => _mudar(-20)), _btn(Icons.add, () => _mudar(20))])),
-              // Canto superior direito: quadrado (voltar ao app) e X (fechar).
-              Positioned(top: 0, right: 0, child: Row(children: [_btn(Icons.crop_square, _voltar), _btn(Icons.close, _fechar)])),
             ],
           ),
         ),

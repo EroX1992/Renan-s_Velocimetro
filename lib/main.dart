@@ -714,13 +714,13 @@ String fmtOdo(double v, int dec, int zo) {
   return a + s1 + b + s2 + c + (dec > 0 ? ',${s[1]}' : '');
 }
 
-String fmtTrip(double v, int zt) {
-  final s = v.toStringAsFixed(2).split('.');
+String fmtTrip(double v, int zt, [int dec = 2]) {
+  final s = v.toStringAsFixed(dec).split('.');
   var i = s[0];
   if (i.length > 5) i = i.substring(i.length - 5);
   final z = math.min(zt, math.max(0, 5 - i.length));
   i = ('0' * z + i).padLeft(5, ' ');
-  return '$i,${s[1]}';
+  return dec > 0 ? '$i,${s[1]}' : i;
 }
 
 String fmtNum(double v, int w) {
@@ -1043,8 +1043,8 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
   final AudioPlayer _ap = AudioPlayer();
   bool _over = false;
   bool _mInit = false;
-  int _k1 = 0, _k2 = 0;
-  double _x1p = -1, _x2p = -1;
+  int _k1 = 0, _k2 = 0, _k3 = 0;
+  double _x1p = -1, _x2p = -1, _x3p = -1;
   String? selId;
   String? matchId;
   bool _land = false;
@@ -1063,6 +1063,10 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
   Timer? _anim;
   bool resumed = true;
   Timer? _owTimer; // envia os dados para a janela flutuante
+  Timer? _owPosTimer; // vigia a posicao da janela (soltar no topo = voltar ao app)
+  double _owSw = 0, _owSh = 0, _owLx = -1, _owLy = -1, _owUnid = 1;
+  int _owParado = 0, _owWAplic = 0;
+  bool _owTopo = false;
   StreamSubscription<dynamic>? _owSub; // recebe os comandos da janela
 
   @override
@@ -1101,10 +1105,6 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
   void _msgJanela(dynamic e) {
     if (e is! Map) return;
     switch (e['cmd']) {
-      case 'abrir':
-        JanelaCtl.trazerApp();
-        JanelaCtl.fechar();
-        break;
       case 'fechou':
         JanelaCtl.aberta.value = false;
         break;
@@ -1118,7 +1118,12 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
   void _owLigaDesliga() {
     _owTimer?.cancel();
     _owTimer = null;
+    _owPosTimer?.cancel();
+    _owPosTimer = null;
+    _owTopo = false;
     if (JanelaCtl.aberta.value) {
+      _owWAplic = cfg.gd('owW', 200.0).round();
+      _owPosTimer = Timer.periodic(const Duration(milliseconds: 250), (_) => _owVigia());
       _owTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
         try {
           FlutterOverlayWindow.shareData(_dadosJanela());
@@ -1126,6 +1131,55 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
       });
     }
     _syncAnim();
+  }
+
+  /// Vigia a janela: se ela foi fechada (arrastada ate o X) desliga o envio; se foi
+  /// solta parada no topo, no centro da tela, traz o app para a frente e fecha a janela.
+  Future<void> _owVigia() async {
+    try {
+      if (!await FlutterOverlayWindow.isActive()) {
+        JanelaCtl.aberta.value = false;
+        return;
+      }
+      // Tamanho pedido nas configuracoes (ou pela pinca) aplicado na janela.
+      final w = cfg.gd('owW', 200.0).round();
+      if (w != _owWAplic) {
+        _owWAplic = w;
+        final ex = janelaExtras(cfg.gb('owt', true), cfg.gb('owo', false), cfg.gb('owh', true) || cfg.gb('owb', false) || cfg.gb('owg', true));
+        await FlutterOverlayWindow.resizeOverlay(w, janelaAltura(w.toDouble(), ex), true);
+      }
+      // Le o tamanho da tela a cada vez: muda quando o celular gira (horizontal/vertical).
+      final s = await FlutterOverlayWindow.getScreenSize();
+      _owSw = s.x;
+      _owSh = s.y;
+      if (_owUnid <= 0 || _owUnid == 1) {
+        // Unidade da tela do plugin (pixels ou dp) em relacao ao dp logico.
+        final v = WidgetsBinding.instance.platformDispatcher.views.first;
+        final larguraDp = math.min(v.physicalSize.width, v.physicalSize.height) / v.devicePixelRatio;
+        final menor = math.min(_owSw, _owSh);
+        _owUnid = larguraDp > 0 ? menor / larguraDp : 1;
+      }
+      if (_owSw <= 0 || _owSh <= 0) return;
+      final p = await FlutterOverlayWindow.getOverlayPosition();
+      final parado = (p.x - _owLx).abs() + (p.y - _owLy).abs() < 3;
+      _owLx = p.x;
+      _owLy = p.y;
+      _owParado = parado ? _owParado + 1 : 0;
+      final larg = cfg.gd('owW', 200.0) * _owUnid;
+      final centro = p.x + larg / 2;
+      final noTopo = p.y <= _owSh * 0.07 && (centro - _owSw / 2).abs() <= _owSw * 0.22;
+      if (noTopo != _owTopo) {
+        _owTopo = noTopo;
+        try {
+          FlutterOverlayWindow.shareData(_dadosJanela());
+        } catch (_) {}
+      }
+      if (noTopo && _owParado >= 2) {
+        _owTopo = false;
+        await JanelaCtl.trazerApp();
+        await JanelaCtl.fechar();
+      }
+    } catch (_) {}
   }
 
   /// Numeros prontos que a janela flutuante vai desenhar.
@@ -1143,7 +1197,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
       'w': cfg.gd('owW', 200.0),
       'st': cfg.gb('owt', true),
       'tl': 'TRIP ${_tn[ti]}',
-      'tr': fmtTrip(_dst(t.trips[ti], miles), x.c.gi('zt', 0)),
+      'tr': fmtTrip(_dst(t.trips[ti], miles), x.c.gi('zt', 0), x.c.gi('odoDec', 2)),
       'so': cfg.gb('owo', false),
       'od': odoTxt(x, miles),
       'sh': cfg.gb('owh', true),
@@ -1153,6 +1207,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
       'ch': charging,
       'sg': cfg.gb('owg', true),
       'g': t.sig,
+      'zt': _owTopo,
     };
   }
 
@@ -1224,7 +1279,14 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
               [0.0, 0.06],
               [880.0, 0.12]
             ]
-          : k == 'm1'
+          : k == 'm3'
+              ? [
+                  [784.0, 0.1],
+                  [988.0, 0.1],
+                  [1175.0, 0.1],
+                  [1568.0, 0.4]
+                ]
+              : k == 'm1'
               ? [
                   [660.0, 0.12],
                   [880.0, 0.12],
@@ -1255,22 +1317,30 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
       _over = false;
     }
     final d = _dst(t.odoM, mi);
-    final x1 = cfg.gd('x1', 100), x2 = cfg.gd('x2', 1000);
+    final x1 = cfg.gd('x1', 100), x2 = cfg.gd('x2', 1000), x3 = cfg.gd('x3', 5000);
     final k1 = x1 > 0 ? (d / x1).floor() : 0;
     final k2 = x2 > 0 ? (d / x2).floor() : 0;
-    if (!_mInit || x1 != _x1p || x2 != _x2p) {
+    final k3 = x3 > 0 ? (d / x3).floor() : 0;
+    if (!_mInit || x1 != _x1p || x2 != _x2p || x3 != _x3p) {
       _mInit = true;
       _x1p = x1;
       _x2p = x2;
+      _x3p = x3;
       _k1 = k1;
       _k2 = k2;
+      _k3 = k3;
       return;
     }
     final b1 = cfg.gb('m1on', false) && k1 == _k1 + 1;
     final b2 = cfg.gb('m2on', false) && k2 == _k2 + 1;
+    final b3 = cfg.gb('m3on', false) && k3 == _k3 + 1;
     _k1 = k1;
     _k2 = k2;
-    if (b2) {
+    _k3 = k3;
+    // Se dois sons coincidirem, toca so o da maior distancia (3, depois 2, depois 1).
+    if (b3) {
+      _play('m3');
+    } else if (b2) {
       _play('m2');
     } else if (b1) {
       _play('m1');
@@ -1392,6 +1462,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
     _batSub?.cancel();
     _wxTimer?.cancel();
     _owTimer?.cancel();
+    _owPosTimer?.cancel();
     _owSub?.cancel();
     JanelaCtl.aberta.removeListener(_owLigaDesliga);
     WidgetsBinding.instance.removeObserver(this);
@@ -1678,7 +1749,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               x.lbl('TRIP ${_tn[i]}', hh * 0.4, ik: ik),
-              x.seg(fmtTrip(_dst(t.trips[i], miles), x.c.gi('zt', 0)), hh, ik: ik, dk: dk, dec: x.c.gd('decS', 0.7)),
+              x.seg(fmtTrip(_dst(t.trips[i], miles), x.c.gi('zt', 0), x.c.gi('odoDec', 2)), hh, ik: ik, dk: dk, dec: x.c.gd('decS', 0.7)),
             ],
           ),
       ],
@@ -2374,6 +2445,15 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
   }
 
   // ---- configuracoes -------------------------------------------------------
+  /// Grupo de opcoes que abre e fecha (deixa o menu mais organizado).
+  Widget _sec(String titulo, IconData icone, List<Widget> filhos) => ExpansionTile(
+        key: ValueKey('sec_$titulo'),
+        leading: Icon(icone),
+        title: Text(titulo, style: const TextStyle(fontWeight: FontWeight.w700)),
+        childrenPadding: const EdgeInsets.only(bottom: 8),
+        children: filhos,
+      );
+
   Widget _h(String s) => Padding(
         padding: const EdgeInsets.fromLTRB(16, 18, 16, 4),
         child: Text(s, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15, color: Colors.white70)),
@@ -2594,200 +2674,220 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
             _ex = x;
             return ListView(
               children: [
-                _h('PERFIS (ATÉ 5)'),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    children: [
-                      for (int i = 0; i < cfg.count; i++)
-                        ChoiceChip(label: Text(cfg.names[i]), selected: cfg.idx == i, onSelected: (_) => cfg.switchTo(i)),
-                      if (cfg.count < 5) ActionChip(label: const Text('+ Novo'), onPressed: cfg.addProfile),
-                    ],
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  child: Row(
-                    children: [
-                      TextButton(
-                        onPressed: () async {
-                          final r = await _texto('Nome do perfil', cfg.names[cfg.idx]);
-                          if (r != null && r.trim().isNotEmpty) cfg.rename(r.trim());
-                        },
-                        child: const Text('Renomear'),
-                      ),
-                      if (cfg.count > 1)
-                        TextButton(
-                          onPressed: () async {
-                            final ok = await _confirmar('Excluir o perfil "${cfg.names[cfg.idx]}"?');
-                            if (ok) cfg.deleteCurrent();
-                          },
-                          child: const Text('Excluir'),
-                        ),
-                    ],
-                  ),
-                ),
-                _h('UNIDADE'),
-                _sw('Milhas (MPH)', 'mi', false, sub: 'Altitude em pés e distâncias em milhas'),
-                _h('APARÊNCIA'),
-                _seg('Fonte dos números', 'font', 0, const ['Segmentos', 'Matriz 5×8']),
-                _seg('Modo', 'mode', 0, const ['Noite', 'Dia', 'Horário', 'Sol']),
-                if (cfg.gi('mode', 0) == 3)
-                  const ListTile(
-                    dense: true,
-                    title: Text('Sol: usa o nascer e o pôr do sol do local do GPS (precisa de internet). Sem dados, usa a faixa de horário abaixo.'),
-                  ),
-                if (cfg.gi('mode', 0) >= 2) ...[
-                  _timeTile('Começa o modo Dia', 'dayStart', 360),
-                  _timeTile('Começa o modo Noite', 'nightStart', 1080),
-                ],
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text('Editar as cores do modo'),
-                      const SizedBox(height: 4),
-                      const Text('Noite e Dia guardam cores separadas (fundo, números, gradiente e individuais).', style: TextStyle(fontSize: 12, color: Colors.white60)),
-                      const SizedBox(height: 6),
-                      SegmentedButton<int>(
-                        segments: const [ButtonSegment<int>(value: 0, label: Text('Noite')), ButtonSegment<int>(value: 1, label: Text('Dia'))],
-                        selected: {x.day ? 1 : 0},
-                        onSelectionChanged: (v) => _edN.value = v.first,
-                      ),
-                    ],
-                  ),
-                ),
-                _col('Cor do fundo', 'bg', x.day ? const Color(0xFFC9D3B2) : Colors.black, clearable: true),
-                _seg('Esquema de cores', 'sch', x.sch, const ['Única', 'Gradiente', 'Arco-íris', 'RGB ao vivo']),
-                if (x.sch == 1) ...[
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: Wrap(
-                      spacing: 8,
-                      children: [
-                        ActionChip(label: const Text('Vice City'), onPressed: () { cfg.s(x.mk('g1'), 0xFFFF2BD6); cfg.s(x.mk('g2'), 0xFF00E5FF); }),
-                        ActionChip(label: const Text('Pôr do sol'), onPressed: () { cfg.s(x.mk('g1'), 0xFFFF9A00); cfg.s(x.mk('g2'), 0xFFFF2BD6); }),
-                        ActionChip(label: const Text('Oceano'), onPressed: () { cfg.s(x.mk('g1'), 0xFF00E5FF); cfg.s(x.mk('g2'), 0xFF2F5BFF); }),
-                        ActionChip(label: const Text('Inverno'), onPressed: () { cfg.s(x.mk('g1'), 0xFFCFF6FF); cfg.s(x.mk('g2'), 0xFF2E7DFF); }),
-                        ActionChip(label: const Text('Outono'), onPressed: () { cfg.s(x.mk('g1'), 0xFFFFB347); cfg.s(x.mk('g2'), 0xFFD2451E); }),
-                        ActionChip(label: const Text('Primavera'), onPressed: () { cfg.s(x.mk('g1'), 0xFFA6F25C); cfg.s(x.mk('g2'), 0xFFFF7EB6); }),
-                      ],
-                    ),
-                  ),
-                  _col('Cor 1', 'g1', const Color(0xFFFF2BD6)),
-                  _col('Cor 2', 'g2', const Color(0xFF00E5FF)),
-                  _seg('Direção', 'gdir', 0, const ['Vertical', 'Horizontal', 'Diagonal']),
-                ] else if (x.rb) ...[
-                  _seg('Direção', 'gdir', 0, const ['Vertical', 'Horizontal', 'Diagonal']),
-                  if (x.sch == 3) _sl('Velocidade do RGB', 'rgbS', 0.05, 1, 0.15, div: 19),
-                ] else ...[
-                  _col('Cor dos números', x.day ? 'cd' : 'cn', x.day ? const Color(0xFF1F2E16) : const Color(0xFF7CFF4F), per: false),
-                  // Ciclo de cor: so existe no modo Noite.
-                  if (!x.day) ...[
-                    _sw('Ciclo de cor', 'cyc', false, sub: 'A cor única muda suavemente (só no modo Noite)'),
-                    if (cfg.gb('cyc', false)) ...[
-                      _seg('Tipo de cores do ciclo', 'cyp', 0, const ['Vivas', 'Neon', 'Pastel']),
-                      _sl('Velocidade do ciclo', 'cyS', 0.05, 1, 0.15, div: 19),
-                    ],
-                  ],
-                ],
-                _h('BRILHO E DESTAQUE'),
-                _sl('Brilho neon da velocidade', 'glB', 0, 2, 1, div: 20),
-                _sl('Brilho neon dos números pequenos', 'glS', 0, 2, 1, div: 20),
-                _sl('Opacidade das demais informações', 'op', 0.2, 1, 1, div: 16),
-                _sw('Mostrar segmentos apagados', 'ghost', true),
-                _sl('Opacidade dos segmentos apagados', 'go', 0, 0.3, 0.03, div: 30),
-                _h('NÚMEROS'),
-                _sw('Mostrar TRIP', 'trip', true),
-                if (cfg.gb('trip', true))
-                  _seg('TRIP exibido (os 5 sempre contam)', 'tsel', 0, const ['A', 'B', 'C', 'D', 'E']),
-                _seg('Casas decimais do ODO', 'odoDec', 2, const ['0', '2']),
-                _sl('Tamanho das casas decimais', 'decS', 0.4, 1, 0.7, div: 12),
-                _sl('Zeros à esquerda do ODO', 'zo', 0, 7, 7, asInt: true, div: 7),
-                _sl('Zeros à esquerda do TRIP', 'zt', 0, 4, 0, asInt: true, div: 4),
-                if (x.sch == 0) ...[
-                  _h('CORES INDIVIDUAIS (TELA 1)'),
-                  _col('ODO', 'ci_o', x.base, clearable: true),
-                  _col('TRIP', 'ci_t', x.base, clearable: true),
-                  _col('Velocidade máxima', 'ci_m', x.base, clearable: true),
-                  _col('Velocidade média', 'ci_a', x.base, clearable: true),
-                  _col('Casas decimais', 'ci_d', x.base, clearable: true),
-                  _h('CORES INDIVIDUAIS (TELA DUAL)'),
-                  _col('MPH (velocidade e ODO)', 'ci_p', x.base, clearable: true),
-                  _col('ODOs', 'ci_q', x.base, clearable: true),
-                  _col('Casas decimais', 'ci_e', x.base, clearable: true),
-                ],
-                _h('SONS'),
-                _sw('Alerta de velocidade', 'al', false, sub: 'Toca ao passar do limite (volta a tocar só depois de baixar)'),
-                _numTile('Limite do alerta', 'lim', 80, x.mi ? 'mph' : 'km/h'),
-                _sndRow('a', 'Som do alerta'),
-                _sw('Som a cada distância (1)', 'm1on', false, sub: 'Conta pelo ODO, na unidade principal'),
-                _numTile('Distância do som 1', 'x1', 100, x.mi ? 'mi' : 'km'),
-                _sndRow('m1', 'Som 1'),
-                _sw('Som a cada distância (2)', 'm2on', false, sub: 'Se coincidir com o som 1, toca só este'),
-                _numTile('Distância do som 2', 'x2', 1000, x.mi ? 'mi' : 'km'),
-                _sndRow('m2', 'Som 2'),
                 if (janelaDisponivel) ...[
-                  _h('JANELA FLUTUANTE'),
                   ValueListenableBuilder<bool>(
                     valueListenable: JanelaCtl.aberta,
                     builder: (c, ligada, _) => SwitchListTile(
+                      secondary: const Icon(Icons.picture_in_picture_alt_outlined),
                       title: const Text('Janela flutuante'),
-                      subtitle: const Text('Mostra a velocidade por cima de outros apps, como o GPS do Uber. Use o □ da janela para voltar ao app e o X para fechar.'),
+                      subtitle: const Text('Velocidade por cima de outros apps, como o GPS. Arraste até o X embaixo para fechar ou até o topo para voltar ao app.'),
                       value: ligada,
                       onChanged: (_) => _janelaAlternar(context),
                     ),
                   ),
-                  _sw('Mostrar o TRIP escolhido', 'owt', true),
-                  _sw('Mostrar o ODO', 'owo', false),
-                  _sw('Mostrar a hora', 'owh', true),
-                  _sw('Mostrar a bateria', 'owb', false),
-                  _sw('Mostrar o ícone de GPS', 'owg', true),
-                  _sl('Transparência do fundo', 'owO', 0.2, 1, 0.75, div: 16),
-                  _sl('Tamanho da janela (dp)', 'owW', 130, 400, 200, asInt: true, div: 27),
+                  _sec('Opções da janela flutuante', Icons.tune, [
+                    _sw('Mostrar o TRIP escolhido', 'owt', true),
+                    _sw('Mostrar o ODO', 'owo', false),
+                    _sw('Mostrar a hora', 'owh', true),
+                    _sw('Mostrar a bateria', 'owb', false),
+                    _sw('Mostrar o ícone de GPS', 'owg', true),
+                    _sl('Transparência do fundo', 'owO', 0.2, 1, 0.75, div: 16),
+                    _sl('Tamanho da janela (dp)', 'owW', 130, 400, 200, asInt: true, div: 27),
+                    const Padding(
+                      padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+                      child: Text('Dica: na própria janela, o gesto de pinça também muda o tamanho.', style: TextStyle(color: Colors.white54, fontSize: 12)),
+                    ),
+                  ]),
                 ],
-                _h('TRAVA DE TOQUE'),
-                _sw('Trava por velocidade', 'lockOn', false, sub: 'Bloqueia a tela acima da velocidade escolhida'),
-                _sl('Travar acima de (${x.mi ? 'mph' : 'km/h'})', 'lockV', 5, 200, 20, asInt: true, div: 39),
-                _h('TELA CHEIA E CLIMA'),
-                _seg('Espelho (deslize para cima ou para baixo na tela 3)', 'mirrorAxis', 0, const ['Vertical', 'Horizontal', 'Ambos']),
-                _sw('Mostrar clima', 'wx', true, sub: 'Usa a internet (Open-Meteo) quando conectado'),
-                _h('LAYOUT'),
-                ListTile(
-                  title: const Text('Editar layout'),
-                  subtitle: const Text('Arraste os blocos e use a pinça para mudar o tamanho'),
-                  onTap: () {
-                    Navigator.of(context).pop();
-                    setState(() => editing = true);
-                  },
-                ),
-                _sw('Guias e encaixe (snap)', 'snp', true, sub: 'Alinha com outros blocos e iguala tamanhos'),
-                _h('AJUSTAR QUILOMETRAGEM'),
-                ListTile(
-                  title: const Text('Ajustar ODO'),
-                  subtitle: Text('Atual: ${_dst(t.odoM, x.mi).toStringAsFixed(2).replaceAll('.', ',')} ${x.mi ? 'mi' : 'km'}'),
-                  onTap: () => _ajustar('ODO (${x.mi ? 'mi' : 'km'})', _dst(t.odoM, x.mi), (v) => t.setOdo(v * (x.mi ? 1609.344 : 1000.0))),
-                ),
-                ListTile(
-                  title: const Text('Ajustar TRIP'),
-                  subtitle: const Text('Você escolhe qual dos 5'),
-                  onTap: () => _ajustarTrip(x),
-                ),
-                _h('AÇÕES'),
-                ListTile(
-                  title: const Text('Definir ODO'),
-                  subtitle: const Text('Para igualar ao valor do app antigo'),
-                  onTap: () => _setOdo(context, x),
-                ),
-                ListTile(
-                  title: const Text('Zerar TRIP'),
-                  subtitle: const Text('Pergunta qual e pede confirmação'),
-                  onTap: _zerarTrip,
-                ),
-                ListTile(title: const Text('Zerar máxima e média'), onTap: t.resetMax),
+                _sec('Perfis', Icons.person_outline, [
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        for (int i = 0; i < cfg.count; i++)
+                          ChoiceChip(label: Text(cfg.names[i]), selected: cfg.idx == i, onSelected: (_) => cfg.switchTo(i)),
+                        if (cfg.count < 5) ActionChip(label: const Text('+ Novo'), onPressed: cfg.addProfile),
+                      ],
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Row(
+                      children: [
+                        TextButton(
+                          onPressed: () async {
+                            final r = await _texto('Nome do perfil', cfg.names[cfg.idx]);
+                            if (r != null && r.trim().isNotEmpty) cfg.rename(r.trim());
+                          },
+                          child: const Text('Renomear'),
+                        ),
+                        if (cfg.count > 1)
+                          TextButton(
+                            onPressed: () async {
+                              final ok = await _confirmar('Excluir o perfil "${cfg.names[cfg.idx]}"?');
+                              if (ok) cfg.deleteCurrent();
+                            },
+                            child: const Text('Excluir'),
+                          ),
+                      ],
+                    ),
+                  ),
+                ]),
+                _sec('Unidade', Icons.straighten, [
+                  _sw('Milhas (MPH)', 'mi', false, sub: 'Altitude em pés e distâncias em milhas'),
+                ]),
+                _sec('Aparência e cores', Icons.palette_outlined, [
+                  _seg('Fonte dos números', 'font', 0, const ['Segmentos', 'Matriz 5×8']),
+                  _seg('Modo', 'mode', 0, const ['Noite', 'Dia', 'Horário', 'Sol']),
+                  if (cfg.gi('mode', 0) == 3)
+                    const ListTile(
+                      dense: true,
+                      title: Text('Sol: usa o nascer e o pôr do sol do local do GPS (precisa de internet). Sem dados, usa a faixa de horário abaixo.'),
+                    ),
+                  if (cfg.gi('mode', 0) >= 2) ...[
+                    _timeTile('Começa o modo Dia', 'dayStart', 360),
+                    _timeTile('Começa o modo Noite', 'nightStart', 1080),
+                  ],
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('Editar as cores do modo'),
+                        const SizedBox(height: 4),
+                        const Text('Noite e Dia guardam cores separadas (fundo, números, gradiente e individuais).', style: TextStyle(fontSize: 12, color: Colors.white60)),
+                        const SizedBox(height: 6),
+                        SegmentedButton<int>(
+                          segments: const [ButtonSegment<int>(value: 0, label: Text('Noite')), ButtonSegment<int>(value: 1, label: Text('Dia'))],
+                          selected: {x.day ? 1 : 0},
+                          onSelectionChanged: (v) => _edN.value = v.first,
+                        ),
+                      ],
+                    ),
+                  ),
+                  _col('Cor do fundo', 'bg', x.day ? const Color(0xFFC9D3B2) : Colors.black, clearable: true),
+                  _seg('Esquema de cores', 'sch', x.sch, const ['Única', 'Gradiente', 'Arco-íris', 'RGB ao vivo']),
+                  if (x.sch == 1) ...[
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: Wrap(
+                        spacing: 8,
+                        children: [
+                          ActionChip(label: const Text('Vice City'), onPressed: () { cfg.s(x.mk('g1'), 0xFFFF2BD6); cfg.s(x.mk('g2'), 0xFF00E5FF); }),
+                          ActionChip(label: const Text('Pôr do sol'), onPressed: () { cfg.s(x.mk('g1'), 0xFFFF9A00); cfg.s(x.mk('g2'), 0xFFFF2BD6); }),
+                          ActionChip(label: const Text('Oceano'), onPressed: () { cfg.s(x.mk('g1'), 0xFF00E5FF); cfg.s(x.mk('g2'), 0xFF2F5BFF); }),
+                          ActionChip(label: const Text('Inverno'), onPressed: () { cfg.s(x.mk('g1'), 0xFFCFF6FF); cfg.s(x.mk('g2'), 0xFF2E7DFF); }),
+                          ActionChip(label: const Text('Outono'), onPressed: () { cfg.s(x.mk('g1'), 0xFFFFB347); cfg.s(x.mk('g2'), 0xFFD2451E); }),
+                          ActionChip(label: const Text('Primavera'), onPressed: () { cfg.s(x.mk('g1'), 0xFFA6F25C); cfg.s(x.mk('g2'), 0xFFFF7EB6); }),
+                        ],
+                      ),
+                    ),
+                    _col('Cor 1', 'g1', const Color(0xFFFF2BD6)),
+                    _col('Cor 2', 'g2', const Color(0xFF00E5FF)),
+                    _seg('Direção', 'gdir', 0, const ['Vertical', 'Horizontal', 'Diagonal']),
+                  ] else if (x.rb) ...[
+                    _seg('Direção', 'gdir', 0, const ['Vertical', 'Horizontal', 'Diagonal']),
+                    if (x.sch == 3) _sl('Velocidade do RGB', 'rgbS', 0.05, 1, 0.15, div: 19),
+                  ] else ...[
+                    _col('Cor dos números', x.day ? 'cd' : 'cn', x.day ? const Color(0xFF1F2E16) : const Color(0xFF7CFF4F), per: false),
+                    // Ciclo de cor: so existe no modo Noite.
+                    if (!x.day) ...[
+                      _sw('Ciclo de cor', 'cyc', false, sub: 'A cor única muda suavemente (só no modo Noite)'),
+                      if (cfg.gb('cyc', false)) ...[
+                        _seg('Tipo de cores do ciclo', 'cyp', 0, const ['Vivas', 'Neon', 'Pastel']),
+                        _sl('Velocidade do ciclo', 'cyS', 0.05, 1, 0.15, div: 19),
+                      ],
+                    ],
+                  ],
+                ]),
+                _sec('Brilho e destaque', Icons.light_mode_outlined, [
+                  _sl('Brilho neon da velocidade', 'glB', 0, 2, 1, div: 20),
+                  _sl('Brilho neon dos números pequenos', 'glS', 0, 2, 1, div: 20),
+                  _sl('Opacidade das demais informações', 'op', 0.2, 1, 1, div: 16),
+                  _sw('Mostrar segmentos apagados', 'ghost', true),
+                  _sl('Opacidade dos segmentos apagados', 'go', 0, 0.3, 0.03, div: 30),
+                ]),
+                _sec('Números, TRIP e ODO', Icons.numbers, [
+                  _sw('Mostrar TRIP', 'trip', true),
+                  if (cfg.gb('trip', true))
+                    _seg('TRIP exibido (os 5 sempre contam)', 'tsel', 0, const ['A', 'B', 'C', 'D', 'E']),
+                  _seg('Casas decimais do ODO e do TRIP', 'odoDec', 2, const ['0', '1', '2']),
+                  _sl('Tamanho das casas decimais', 'decS', 0.4, 1, 0.7, div: 12),
+                  _sl('Zeros à esquerda do ODO', 'zo', 0, 7, 7, asInt: true, div: 7),
+                  _sl('Zeros à esquerda do TRIP', 'zt', 0, 4, 0, asInt: true, div: 4),
+                  if (x.sch == 0) ...[
+                    _h('CORES INDIVIDUAIS (TELA 1)'),
+                    _col('ODO', 'ci_o', x.base, clearable: true),
+                    _col('TRIP', 'ci_t', x.base, clearable: true),
+                    _col('Velocidade máxima', 'ci_m', x.base, clearable: true),
+                    _col('Velocidade média', 'ci_a', x.base, clearable: true),
+                    _col('Casas decimais', 'ci_d', x.base, clearable: true),
+                    _h('CORES INDIVIDUAIS (TELA DUAL)'),
+                    _col('MPH (velocidade e ODO)', 'ci_p', x.base, clearable: true),
+                    _col('ODOs', 'ci_q', x.base, clearable: true),
+                    _col('Casas decimais', 'ci_e', x.base, clearable: true),
+                  ],
+                ]),
+                _sec('Sons e alertas', Icons.volume_up_outlined, [
+                  _sw('Alerta de velocidade', 'al', false, sub: 'Toca ao passar do limite (volta a tocar só depois de baixar)'),
+                  _numTile('Limite do alerta', 'lim', 80, x.mi ? 'mph' : 'km/h'),
+                  _sndRow('a', 'Som do alerta'),
+                  _sw('Som a cada distância (1)', 'm1on', false, sub: 'Conta pelo ODO, na unidade principal'),
+                  _numTile('Distância do som 1', 'x1', 100, x.mi ? 'mi' : 'km'),
+                  _sndRow('m1', 'Som 1'),
+                  _sw('Som a cada distância (2)', 'm2on', false, sub: 'Se coincidir com o som 1, toca só o 2'),
+                  _numTile('Distância do som 2', 'x2', 1000, x.mi ? 'mi' : 'km'),
+                  _sndRow('m2', 'Som 2'),
+                _sw('Som a cada distância (3)', 'm3on', false, sub: 'Se coincidir com os outros, toca só este'),
+                _numTile('Distância do som 3', 'x3', 5000, x.mi ? 'mi' : 'km'),
+                _sndRow('m3', 'Som 3'),
+                ]),
+                _sec('Trava de toque', Icons.lock_outline, [
+                  _sw('Trava por velocidade', 'lockOn', false, sub: 'Bloqueia a tela acima da velocidade escolhida'),
+                  _sl('Travar acima de (${x.mi ? 'mph' : 'km/h'})', 'lockV', 5, 200, 20, asInt: true, div: 39),
+                ]),
+                _sec('Tela cheia e clima', Icons.cloud_outlined, [
+                  _seg('Espelho (deslize para cima ou para baixo na tela 3)', 'mirrorAxis', 0, const ['Vertical', 'Horizontal', 'Ambos']),
+                  _sw('Mostrar clima', 'wx', true, sub: 'Usa a internet (Open-Meteo) quando conectado'),
+                ]),
+                _sec('Layout', Icons.dashboard_customize_outlined, [
+                  ListTile(
+                    title: const Text('Editar layout'),
+                    subtitle: const Text('Arraste os blocos e use a pinça para mudar o tamanho'),
+                    onTap: () {
+                      Navigator.of(context).pop();
+                      setState(() => editing = true);
+                    },
+                  ),
+                  _sw('Guias e encaixe (snap)', 'snp', true, sub: 'Alinha com outros blocos e iguala tamanhos'),
+                ]),
+                _sec('Ajustar quilometragem', Icons.speed, [
+                  ListTile(
+                    title: const Text('Ajustar ODO'),
+                    subtitle: Text('Atual: ${_dst(t.odoM, x.mi).toStringAsFixed(2).replaceAll('.', ',')} ${x.mi ? 'mi' : 'km'}'),
+                    onTap: () => _ajustar('ODO (${x.mi ? 'mi' : 'km'})', _dst(t.odoM, x.mi), (v) => t.setOdo(v * (x.mi ? 1609.344 : 1000.0))),
+                  ),
+                  ListTile(
+                    title: const Text('Ajustar TRIP'),
+                    subtitle: const Text('Você escolhe qual dos 5'),
+                    onTap: () => _ajustarTrip(x),
+                  ),
+                ]),
+                _sec('Ações', Icons.build_outlined, [
+                  ListTile(
+                    title: const Text('Definir ODO'),
+                    subtitle: const Text('Para igualar ao valor do app antigo'),
+                    onTap: () => _setOdo(context, x),
+                  ),
+                  ListTile(
+                    title: const Text('Zerar TRIP'),
+                    subtitle: const Text('Pergunta qual e pede confirmação'),
+                    onTap: _zerarTrip,
+                  ),
+                  ListTile(title: const Text('Zerar máxima e média'), onTap: t.resetMax),
+                ]),
                 const SizedBox(height: 24),
               ],
             );
