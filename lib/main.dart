@@ -411,7 +411,8 @@ class Ctx {
     }
     return false;
   }
-  int get sch => c.m.containsKey('sch') ? c.gi('sch', 0) : (c.gb('grad', false) ? 1 : 0);
+  // No modo Dia so existe o esquema "Unica" (gradiente, arco-iris e RGB sao so da noite).
+  int get sch => day ? 0 : c.m.containsKey('sch') ? c.gi('sch', 0) : (c.gb('grad', false) ? 1 : 0);
   bool get grad => sch == 1;
   bool get rb => sch >= 2;
   bool get mi => c.gb('mi', false);
@@ -2738,7 +2739,14 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
                     ),
                   ),
                   _col('Cor do fundo', 'bg', x.day ? const Color(0xFFC9D3B2) : Colors.black, clearable: true),
-                  _seg('Esquema de cores', 'sch', x.sch, const ['Única', 'Gradiente', 'Arco-íris', 'RGB ao vivo']),
+                  if (x.day)
+                    const ListTile(
+                      dense: true,
+                      title: Text('Esquema de cores: Única'),
+                      subtitle: Text('No modo Dia só existe a cor única. Gradiente, arco-íris e RGB ao vivo valem só na Noite.'),
+                    )
+                  else
+                    _seg('Esquema de cores', 'sch', x.sch, const ['Única', 'Gradiente', 'Arco-íris', 'RGB ao vivo']),
                   if (x.sch == 1) ...[
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 16),
