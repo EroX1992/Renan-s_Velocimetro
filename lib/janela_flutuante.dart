@@ -28,7 +28,7 @@ int janelaExtras(bool trip, bool odo, bool rodape) => (trip ? 1 : 0) + (odo ? 1 
 /// Controle da janela, usado pelo app principal.
 class JanelaCtl {
   /// Verdadeiro enquanto a janela esta aberta.
-  static final ValueNotifier<bool> on = ValueNotifier<bool>(false);
+  static final ValueNotifier<bool> aberta = ValueNotifier<bool>(false);
 
   /// Abre a janela. Devolve false se faltar a permissao "Exibir sobre outros apps".
   static Future<bool> abrir(Cfg cfg) async {
@@ -41,7 +41,7 @@ class JanelaCtl {
         return false;
       }
       if (await FlutterOverlayWindow.isActive()) {
-        on.value = true;
+        aberta.value = true;
         return true;
       }
       final w = cfg.gd('owW', 200.0).clamp(130.0, 400.0).toDouble();
@@ -53,7 +53,7 @@ class JanelaCtl {
         width: w.round(),
         height: janelaAltura(w, ex),
       );
-      on.value = true;
+      aberta.value = true;
       return true;
     } catch (_) {
       return false;
@@ -65,7 +65,7 @@ class JanelaCtl {
     try {
       await FlutterOverlayWindow.closeOverlay();
     } catch (_) {}
-    on.value = false;
+    aberta.value = false;
   }
 
   /// Traz o app principal para a frente (usado pelo botao quadrado da janela).

@@ -1093,7 +1093,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
     if (janelaDisponivel) {
       // Comandos vindos da janela flutuante: voltar ao app, fechar, guardar tamanho.
       _owSub = FlutterOverlayWindow.overlayListener.listen(_msgJanela);
-      JanelaCtl.on.addListener(_owLigaDesliga);
+      JanelaCtl.aberta.addListener(_owLigaDesliga);
     }
   }
 
@@ -1106,7 +1106,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
         JanelaCtl.fechar();
         break;
       case 'fechou':
-        JanelaCtl.on.value = false;
+        JanelaCtl.aberta.value = false;
         break;
       case 'tam':
         if (e['w'] is num) cfg.s('owW', (e['w'] as num).round());
@@ -1118,7 +1118,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
   void _owLigaDesliga() {
     _owTimer?.cancel();
     _owTimer = null;
-    if (JanelaCtl.on.value) {
+    if (JanelaCtl.aberta.value) {
       _owTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
         try {
           FlutterOverlayWindow.shareData(_dadosJanela());
@@ -1158,7 +1158,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
 
   /// Liga ou desliga a janela (botao nas configuracoes).
   Future<void> _janelaAlternar(BuildContext context) async {
-    if (JanelaCtl.on.value) {
+    if (JanelaCtl.aberta.value) {
       await JanelaCtl.fechar();
       return;
     }
@@ -1364,7 +1364,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
     // A animacao roda no "RGB ao vivo" ou no ciclo de cor (esquema Unica).
     final sc = Ctx(cfg);
     // Com a janela flutuante aberta o app fica em segundo plano, mas a animacao continua.
-    final want = (resumed || JanelaCtl.on.value) && (sc.sch == 3 || (sc.sch == 0 && cfg.gb('cyc', false)));
+    final want = (resumed || JanelaCtl.aberta.value) && (sc.sch == 3 || (sc.sch == 0 && cfg.gb('cyc', false)));
     if (want && _anim == null) {
       _anim = Timer.periodic(const Duration(milliseconds: 50), (_) {
         // O ciclo de cor gira bem mais devagar que o RGB ao vivo.
@@ -1393,7 +1393,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
     _wxTimer?.cancel();
     _owTimer?.cancel();
     _owSub?.cancel();
-    JanelaCtl.on.removeListener(_owLigaDesliga);
+    JanelaCtl.aberta.removeListener(_owLigaDesliga);
     WidgetsBinding.instance.removeObserver(this);
     try {
       WakelockPlus.disable();
@@ -2733,7 +2733,7 @@ class _HudPageState extends State<HudPage> with WidgetsBindingObserver {
                 if (janelaDisponivel) ...[
                   _h('JANELA FLUTUANTE'),
                   ValueListenableBuilder<bool>(
-                    valueListenable: JanelaCtl.on,
+                    valueListenable: JanelaCtl.aberta,
                     builder: (c, ligada, _) => SwitchListTile(
                       title: const Text('Janela flutuante'),
                       subtitle: const Text('Mostra a velocidade por cima de outros apps, como o GPS do Uber. Use o □ da janela para voltar ao app e o X para fechar.'),
